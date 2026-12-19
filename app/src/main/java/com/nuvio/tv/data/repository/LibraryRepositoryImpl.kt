@@ -9,6 +9,7 @@ import com.nuvio.tv.data.local.WatchProgressSource
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.LibraryListTab
+import com.nuvio.tv.domain.model.LibraryMetadataUpdate
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.ListMembershipChanges
 import com.nuvio.tv.domain.model.ListMembershipSnapshot
@@ -220,6 +221,13 @@ class LibraryRepositoryImpl @Inject constructor(
     override suspend fun refreshNow() {
         if (useTraktNow()) {
             traktLibraryService.refreshNow()
+        }
+    }
+
+    override suspend fun backfillMetadata(updates: List<LibraryMetadataUpdate>) {
+        if (useTraktNow()) return
+        if (libraryPreferences.updateMetadata(updates)) {
+            triggerRemoteSync()
         }
     }
 

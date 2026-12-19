@@ -15,11 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withPermit
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryListTab
+import com.nuvio.tv.domain.model.LibraryMetadataUpdate
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.TraktListPrivacy
 import com.nuvio.tv.domain.repository.LibraryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,14 +64,31 @@ enum class LibrarySortOption(
     TITLE_DESC("title_desc", R.string.library_sort_title_desc),
     YEAR_ASC("year_asc", R.string.library_sort_year_asc),
     YEAR_DESC("year_desc", R.string.library_sort_year_desc),
+    RATING_DESC("rating_desc", R.string.library_sort_rating_desc),
     RANDOM("random", R.string.library_sort_random);
 
     companion object {
-        val TraktOptions = listOf(DEFAULT, ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RANDOM)
-        val LocalOptions = listOf(ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RANDOM)
+        val TraktOptions = listOf(DEFAULT, ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RANDOM)
+        val LocalOptions = listOf(ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RANDOM)
         fun fromKey(key: String): LibrarySortOption? = entries.find { it.key == key }
     }
 }
+
+enum class LibraryViewMode(
+    val key: String,
+    val labelResId: Int
+) {
+    /** Discovery-style rows, each capped to a handful of titles. */
+    ROWS("rows", R.string.library_view_rows),
+    /** Every title that matches the current filters, in the selected order. */
+    GRID("grid", R.string.library_view_grid);
+
+    companion object {
+        fun fromKey(key: String?): LibraryViewMode = entries.find { it.key == key } ?: ROWS
+    }
+}
+
+val LibraryMinRatingOptions = listOf(6f, 7f, 8f)
 
 data class LibraryListEditorState(
     val mode: Mode,
@@ -100,6 +121,12 @@ data class LibraryUiState(
     val selectedTypeTab: LibraryTypeTab? = null,
     val selectedSortOption: LibrarySortOption = LibrarySortOption.DEFAULT,
     val sortSelectionVersion: Long = 0L,
+    val viewMode: LibraryViewMode = LibraryViewMode.ROWS,
+    val availableGenres: List<String> = emptyList(),
+    val availableDecades: List<Int> = emptyList(),
+    val selectedGenre: String? = null,
+    val selectedDecade: Int? = null,
+    val minRating: Float? = null,
     val posterCardWidthDp: Int = 126,
     val posterCardCornerRadiusDp: Int = 12,
     val isLoading: Boolean = true,
@@ -148,8 +175,20 @@ class LibraryViewModel @Inject constructor(
 
     init {
         observeLayoutPreferences()
+        observeViewMode()
         observeLibraryData()
         observeTrailerPrefs()
+    }
+
+    private fun observeViewMode() {
+        viewModelScope.launch {
+            layoutPreferenceDataStore.libraryViewMode.collectLatest { key ->
+                val mode = LibraryViewMode.fromKey(key)
+                _uiState.update { current ->
+                    if (current.viewMode == mode) current else current.copy(viewMode = mode)
+                }
+            }
+        }
     }
 
     private fun observeTrailerPrefs() {
@@ -265,6 +304,58 @@ class LibraryViewModel @Inject constructor(
             }
     }
 
+    // Metadata self-heal: items saved without a rating or genres (e.g. a Trakt import
+    // snapshot) can't be sorted by rating or filtered by genre, so fill those in from TMDB.
+    private val metadataAttempted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun hydrateMissingMetadata(items: List<LibraryEntry>, sourceMode: LibrarySourceMode) {
+        if (sourceMode == LibrarySourceMode.TRAKT) return
+        val candidates = items.filter { entry ->
+            (entry.imdbRating == null || entry.genres.isEmpty()) &&
+                metadataAttempted.add("${entry.type.lowercase()}:${entry.id}")
+        }
+        if (candidates.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updates = coroutineScope {
+                candidates.map { entry ->
+                    async {
+                        runCatching {
+                            artworkSemaphore.withPermit {
+                                val tmdbId = runCatching { tmdbService.ensureTmdbId(entry.id, entry.type) }
+                                    .getOrNull()?.toIntOrNull() ?: return@withPermit null
+                                val details = if (entry.type.equals("movie", ignoreCase = true)) {
+                                    tmdbApi.getMovieDetails(tmdbId, BuildConfig.TMDB_API_KEY).body()
+                                } else {
+                                    tmdbApi.getTvDetails(tmdbId, BuildConfig.TMDB_API_KEY).body()
+                                } ?: return@withPermit null
+                                val rating = details.voteAverage
+                                    ?.takeIf { it > 0.0 }
+                                    ?.let { (Math.round(it * 10.0) / 10.0).toFloat() }
+                                val genres = details.genres.orEmpty()
+                                    .flatMap { it.name.split("&") }
+                                    .map { name ->
+                                        name.trim().let { if (it.equals("Science Fiction", ignoreCase = true)) "Sci-Fi" else it }
+                                    }
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                if (rating == null && genres.isEmpty()) return@withPermit null
+                                LibraryMetadataUpdate(
+                                    itemId = entry.id,
+                                    itemType = entry.type,
+                                    rating = rating,
+                                    genres = genres
+                                )
+                            }
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (updates.isNotEmpty()) {
+                runCatching { libraryRepository.backfillMetadata(updates) }
+            }
+        }
+    }
+
     // Trailer handoff support
     private var lastTrailerItemId: String? = null
     private var lastTrailerPositionMs: Long = 0L
@@ -297,9 +388,29 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun onSelectViewMode(mode: LibraryViewMode) {
+        _uiState.update { it.copy(viewMode = mode) }
+        viewModelScope.launch {
+            layoutPreferenceDataStore.setLibraryViewMode(mode.key)
+        }
+    }
+
+    fun onSelectGenre(genre: String?) {
+        _uiState.update { it.copy(selectedGenre = genre).withVisibleItems() }
+    }
+
+    fun onSelectDecade(decade: Int?) {
+        _uiState.update { it.copy(selectedDecade = decade).withVisibleItems() }
+    }
+
+    fun onSelectMinRating(minRating: Float?) {
+        _uiState.update { it.copy(minRating = minRating).withVisibleItems() }
+    }
+
     fun onSelectSortOption(option: LibrarySortOption) {
         _uiState.update { current ->
-            val nextVersion = if (current.selectedSortOption != option) {
+            // Picking Random again while it is already selected reshuffles.
+            val nextVersion = if (current.selectedSortOption != option || option == LibrarySortOption.RANDOM) {
                 current.sortSelectionVersion + 1L
             } else {
                 current.sortSelectionVersion
@@ -494,6 +605,7 @@ class LibraryViewModel @Inject constructor(
                 )
             }.collectLatest { (sourceMode, isSyncing, items, listTabs) ->
                 hydrateMissingArtwork(items, sourceMode)
+                hydrateMissingMetadata(items, sourceMode)
                 _uiState.update { current ->
                     val nextSelectedList = when {
                         sourceMode == LibrarySourceMode.TRAKT -> {
@@ -909,7 +1021,10 @@ class LibraryViewModel @Inject constructor(
         return groups
     }
 
-    private fun buildGenreBuckets(visibleItems: List<LibraryEntry>): List<Pair<String, List<LibraryEntry>>> {
+    private fun buildGenreBuckets(
+        visibleItems: List<LibraryEntry>,
+        minItems: Int = MIN_LIBRARY_SUPPORTING_ROW_ITEMS
+    ): List<Pair<String, List<LibraryEntry>>> {
         val buckets = linkedMapOf<String, Pair<String, MutableList<LibraryEntry>>>()
         visibleItems.forEach { entry ->
             entry.genres
@@ -924,7 +1039,7 @@ class LibraryViewModel @Inject constructor(
         }
         return buckets.values
             .map { (displayName, items) -> displayName to items.toList() }
-            .filter { (_, items) -> items.size >= MIN_LIBRARY_SUPPORTING_ROW_ITEMS }
+            .filter { (_, items) -> items.size >= minItems }
             .sortedWith(
                 compareByDescending<Pair<String, List<LibraryEntry>>> { it.second.size }
                     .thenBy { it.first.lowercase(Locale.ROOT) }
@@ -943,6 +1058,7 @@ class LibraryViewModel @Inject constructor(
             LibrarySortOption.TITLE_DESC -> "Z to A"
             LibrarySortOption.YEAR_ASC -> "Older Releases"
             LibrarySortOption.YEAR_DESC -> "Newest Releases"
+            LibrarySortOption.RATING_DESC -> "Highest Rated"
             LibrarySortOption.RANDOM -> "Shuffle Picks"
         }
     }
@@ -956,6 +1072,7 @@ class LibraryViewModel @Inject constructor(
             LibrarySortOption.TITLE_DESC -> "Reverse alphabetical"
             LibrarySortOption.YEAR_ASC -> "Sorted by release year"
             LibrarySortOption.YEAR_DESC -> "Sorted by release year"
+            LibrarySortOption.RATING_DESC -> "Best rated first"
             LibrarySortOption.RANDOM -> "A fresh mix from your library"
         }
     }
@@ -981,11 +1098,26 @@ class LibraryViewModel @Inject constructor(
                 entry.type.trim().lowercase(Locale.ROOT) == selectedTypeKey
         }
 
-        val listFiltered = if (sourceMode == LibrarySourceMode.TRAKT) {
+        val scopedItems = if (sourceMode == LibrarySourceMode.TRAKT) {
             val listKey = selectedListKey ?: ""
             typeFiltered.filter { entry -> entry.listKeys.contains(listKey) }
         } else {
             typeFiltered
+        }
+
+        // Filter choices come from the type/list scope, so they never offer an empty result
+        // on their own; a choice that no longer exists in the scope is dropped.
+        val genres = buildGenreBuckets(scopedItems, minItems = 1).map { it.first }
+        val decades = scopedItems.mapNotNull { it.releaseYear()?.let { year -> year / 10 * 10 } }
+            .distinct()
+            .sortedDescending()
+        val activeGenre = selectedGenre?.takeIf { selected -> genres.any { it.equals(selected, ignoreCase = true) } }
+        val activeDecade = selectedDecade?.takeIf { it in decades }
+
+        val listFiltered = scopedItems.filter { entry ->
+            (activeGenre == null || entry.genres.any { it.trim().equals(activeGenre, ignoreCase = true) }) &&
+                (activeDecade == null || entry.releaseYear()?.let { it / 10 * 10 } == activeDecade) &&
+                (minRating == null || (entry.imdbRating ?: -1f) >= minRating)
         }
 
         val sorted = when (selectedSortOption) {
@@ -1027,6 +1159,11 @@ class LibraryViewModel @Inject constructor(
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.ifBlank { it.id } }
                     .thenBy { it.id }
             )
+            LibrarySortOption.RATING_DESC -> listFiltered.sortedWith(
+                compareByDescending<LibraryEntry> { it.imdbRating ?: -1f }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.ifBlank { it.id } }
+                    .thenBy { it.id }
+            )
             LibrarySortOption.RANDOM -> {
                 val incomingByKey = listFiltered.associateBy(::libraryEntryContentKey)
                 val incomingKeys = listFiltered.map(::libraryEntryContentKey)
@@ -1050,6 +1187,10 @@ class LibraryViewModel @Inject constructor(
 
         return copy(
             visibleItems = sorted,
+            availableGenres = genres,
+            availableDecades = decades,
+            selectedGenre = activeGenre,
+            selectedDecade = activeDecade,
             appliedRandomSortVersion = if (selectedSortOption == LibrarySortOption.RANDOM) {
                 sortSelectionVersion
             } else {

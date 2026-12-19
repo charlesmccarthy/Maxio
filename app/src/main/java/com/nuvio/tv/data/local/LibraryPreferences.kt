@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
 import com.google.gson.Gson
+import com.nuvio.tv.domain.model.LibraryMetadataUpdate
 import com.nuvio.tv.domain.model.SavedLibraryItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -108,6 +109,41 @@ class LibraryPreferences @Inject constructor(
                 preferences[libraryItemsKey] = updated
             }
         }
+    }
+
+    /**
+     * Fills in a missing rating and/or genre list. Values already present are kept.
+     * Returns true when at least one item changed.
+     */
+    suspend fun updateMetadata(updates: List<LibraryMetadataUpdate>): Boolean {
+        if (updates.isEmpty()) return false
+        val byKey = updates.associateBy { it.itemId to it.itemType.lowercase() }
+        var changed = false
+        store().edit { preferences ->
+            val current = preferences[libraryItemsKey] ?: return@edit
+            val updated = current.map { json ->
+                val saved = runCatching { gson.fromJson(json, SavedLibraryItem::class.java) }.getOrNull()
+                val update = saved?.let { byKey[it.id to it.type.lowercase()] }
+                if (saved != null && update != null) {
+                    val healed = saved.copy(
+                        imdbRating = saved.imdbRating ?: update.rating,
+                        genres = saved.genres.ifEmpty { update.genres }
+                    )
+                    if (healed != saved) {
+                        changed = true
+                        gson.toJson(healed)
+                    } else {
+                        json
+                    }
+                } else {
+                    json
+                }
+            }.toSet()
+            if (changed) {
+                preferences[libraryItemsKey] = updated
+            }
+        }
+        return changed
     }
 
     suspend fun mergeRemoteItems(remoteItems: List<SavedLibraryItem>) {

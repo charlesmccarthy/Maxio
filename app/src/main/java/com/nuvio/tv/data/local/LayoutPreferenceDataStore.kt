@@ -65,6 +65,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val hideUnreleasedContentKey = booleanPreferencesKey("hide_unreleased_content")
     private val showFullReleaseDateKey = booleanPreferencesKey("show_full_release_date")
     private val librarySortKey = stringPreferencesKey("library_sort_option")
+    private val libraryViewModeKey = stringPreferencesKey("library_view_mode")
 
     private fun <T> profileFlow(extract: (prefs: androidx.datastore.preferences.core.Preferences) -> T): Flow<T> =
         profileManager.activeProfileId.flatMapLatest { pid ->
@@ -216,6 +217,16 @@ class LayoutPreferenceDataStore @Inject constructor(
     suspend fun setLibrarySortOption(key: String) {
         store().edit { prefs ->
             prefs[librarySortKey] = key
+        }
+    }
+
+    val libraryViewMode: Flow<String?> = profileFlow { prefs ->
+        prefs[libraryViewModeKey]
+    }
+
+    suspend fun setLibraryViewMode(key: String) {
+        store().edit { prefs ->
+            prefs[libraryViewModeKey] = key
         }
     }
 

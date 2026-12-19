@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -114,17 +116,34 @@ fun LibraryScreen(
     val posterCardStyle = PosterCardDefaults.Style
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    val rowIndicesByKey = remember(uiState.sourceMode, uiState.groupedRows) {
-        val baseOffset = 2 + if (uiState.sourceMode == LibrarySourceMode.TRAKT) 1 else 0
-        uiState.groupedRows.mapIndexed { index, group -> group.key to (index + baseOffset) }.toMap()
+    val isGridView = uiState.viewMode == LibraryViewMode.GRID
+    // Lazy-list items before the content: header, selectors, filters (+ Trakt actions).
+    val contentBaseOffset = 3 + if (uiState.sourceMode == LibrarySourceMode.TRAKT) 1 else 0
+    val rowIndicesByKey = remember(contentBaseOffset, uiState.groupedRows) {
+        uiState.groupedRows.mapIndexed { index, group -> group.key to (index + contentBaseOffset) }.toMap()
     }
-    val hasSavedRowFocusTarget = lastFocusedRowKey != null && rowIndicesByKey.containsKey(lastFocusedRowKey)
+    val gridFocusRequester = remember { FocusRequester() }
+    var lastFocusedGridIndex by rememberSaveable { mutableStateOf(-1) }
+    var gridColumns by remember { mutableStateOf(0) }
+    val hasSavedRowFocusTarget = if (isGridView) {
+        lastFocusedGridIndex in uiState.visibleItems.indices
+    } else {
+        lastFocusedRowKey != null && rowIndicesByKey.containsKey(lastFocusedRowKey)
+    }
 
-    DisposableEffect(lifecycleOwner, lastFocusedRowKey, uiState.groupedRows) {
+    // Read through updated state so moving around the grid doesn't re-register the observer
+    // (a fresh observer replays ON_RESUME, which would re-trigger the focus restore).
+    val latestGridIndex by rememberUpdatedState(lastFocusedGridIndex)
+    DisposableEffect(lifecycleOwner, lastFocusedRowKey, uiState.groupedRows, isGridView) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.onScreenEntered()
-                if (!lastFocusedRowKey.isNullOrBlank() && uiState.groupedRows.isNotEmpty()) {
+                val hasTarget = if (isGridView) {
+                    latestGridIndex >= 0
+                } else {
+                    !lastFocusedRowKey.isNullOrBlank() && uiState.groupedRows.isNotEmpty()
+                }
+                if (hasTarget) {
                     restoreRowFocusNonce += 1
                 }
             }
@@ -150,7 +169,21 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(restoreRowFocusNonce, rowIndicesByKey, lastFocusedRowKey) {
+    // Grid view: bring the last focused poster back into view and focus it when returning.
+    LaunchedEffect(restoreRowFocusNonce, isGridView, gridColumns, uiState.visibleItems.size) {
+        if (!isGridView || gridColumns <= 0) return@LaunchedEffect
+        if (!pendingPrimaryFocus && restoreRowFocusNonce == 0) return@LaunchedEffect
+        val targetIndex = lastFocusedGridIndex
+        if (targetIndex !in uiState.visibleItems.indices) return@LaunchedEffect
+        // +1 skips the title-count line that sits above the grid.
+        listState.scrollToItem(contentBaseOffset + 1 + targetIndex / gridColumns)
+        repeat(2) { awaitFrame() }
+        runCatching { gridFocusRequester.requestFocus() }
+        pendingPrimaryFocus = false
+    }
+
+    LaunchedEffect(restoreRowFocusNonce, rowIndicesByKey, lastFocusedRowKey, isGridView) {
+        if (isGridView) return@LaunchedEffect
         val targetKey = lastFocusedRowKey ?: return@LaunchedEffect
         val rowIndex = rowIndicesByKey[targetKey] ?: return@LaunchedEffect
         listState.scrollToItem(rowIndex)
@@ -193,6 +226,18 @@ fun LibraryScreen(
 
     val lastKeyRepeatTime = remember { longArrayOf(0L) }
     val groupedRows = uiState.groupedRows
+    val gridSpacing = 12.dp
+    val gridHorizontalPadding = 48.dp
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val columns = remember(maxWidth, posterCardStyle.width) {
+        val usable = maxWidth - gridHorizontalPadding * 2 + gridSpacing
+        (usable / (posterCardStyle.width + gridSpacing)).toInt().coerceAtLeast(1)
+    }
+    LaunchedEffect(columns) { gridColumns = columns }
+    val gridRows = remember(uiState.visibleItems, columns, isGridView) {
+        if (isGridView) uiState.visibleItems.chunked(columns) else emptyList()
+    }
 
     LazyColumn(
         state = listState,
@@ -252,16 +297,56 @@ fun LibraryScreen(
                     onExpandedChange = { picker, shouldExpand ->
                         expandedPicker = if (shouldExpand) picker else null
                     },
+                    viewMode = uiState.viewMode,
                     onSelectList = { key ->
+                        lastFocusedGridIndex = -1
                         viewModel.onSelectListTab(key)
                         expandedPicker = null
                     },
                     onSelectType = { type ->
+                        lastFocusedGridIndex = -1
                         viewModel.onSelectTypeTab(type)
                         expandedPicker = null
                     },
                     onSelectSort = { sort ->
+                        lastFocusedGridIndex = -1
                         viewModel.onSelectSortOption(sort)
+                        expandedPicker = null
+                    },
+                    onSelectViewMode = { mode ->
+                        lastFocusedGridIndex = -1
+                        viewModel.onSelectViewMode(mode)
+                        expandedPicker = null
+                    }
+                )
+            }
+        }
+
+        item(key = "filters") {
+            Box(modifier = Modifier.padding(horizontal = 48.dp)) {
+                LibraryFiltersRow(
+                    genres = uiState.availableGenres,
+                    decades = uiState.availableDecades,
+                    selectedGenre = uiState.selectedGenre,
+                    selectedDecade = uiState.selectedDecade,
+                    minRating = uiState.minRating,
+                    expandedPicker = expandedPicker,
+                    onExpandedChange = { picker, shouldExpand ->
+                        expandedPicker = if (shouldExpand) picker else null
+                    },
+                    onSelectGenre = { genre ->
+                        lastFocusedGridIndex = -1
+                        viewModel.onSelectGenre(genre)
+                        expandedPicker = null
+                    },
+                    onSelectDecade = { decade ->
+                        lastFocusedGridIndex = -1
+                        viewModel.onSelectDecade(decade)
+                        expandedPicker = null
+                    },
+                    onSelectMinRating = { rating ->
+                        lastFocusedGridIndex = -1
+                        viewModel.onSelectMinRating(rating)
                         expandedPicker = null
                     }
                 )
@@ -292,15 +377,51 @@ fun LibraryScreen(
                     LibrarySourceMode.LOCAL -> stringResource(R.string.library_empty_local_subtitle)
                     LibrarySourceMode.TRAKT -> stringResource(R.string.library_empty_trakt_subtitle)
                 }
+                val filtersActive = uiState.selectedGenre != null ||
+                    uiState.selectedDecade != null ||
+                    uiState.minRating != null
                 EmptyScreenState(
-                    title = title,
-                    subtitle = subtitle,
+                    title = if (filtersActive) stringResource(R.string.library_empty_filtered_title) else title,
+                    subtitle = if (filtersActive) stringResource(R.string.library_empty_filtered_subtitle) else subtitle,
                     icon = Icons.Default.BookmarkBorder
                 )
             }
         }
 
-        items(groupedRows, key = { it.key }) { group ->
+        if (isGridView && uiState.visibleItems.isNotEmpty()) {
+            item(key = "grid_count") {
+                Text(
+                    text = stringResource(R.string.library_grid_count, uiState.visibleItems.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NuvioColors.TextTertiary,
+                    modifier = Modifier.padding(horizontal = gridHorizontalPadding)
+                )
+            }
+            items(gridRows.size, key = { rowIndex -> "grid_row_$rowIndex" }) { rowIndex ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = gridHorizontalPadding),
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing)
+                ) {
+                    gridRows[rowIndex].forEachIndexed { columnIndex, entry ->
+                        val itemIndex = rowIndex * columns + columnIndex
+                        val preview = remember(entry) { entry.toMetaPreview() }
+                        GridContentCard(
+                            item = preview,
+                            posterCardStyle = posterCardStyle,
+                            focusRequester = if (itemIndex == lastFocusedGridIndex) gridFocusRequester else null,
+                            onFocused = { lastFocusedGridIndex = itemIndex },
+                            onClick = {
+                                onNavigateToDetail(preview.id, preview.rawType, entry.addonBaseUrl)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        items(if (isGridView) emptyList() else groupedRows, key = { it.key }) { group ->
             NetflixStyleRow(
                 title = group.title,
                 subtitle = group.subtitle,
@@ -336,6 +457,7 @@ fun LibraryScreen(
         }
 
         item(key = "spacer") { Spacer(modifier = Modifier.height(8.dp)) }
+    }
     }
 
     if (uiState.showManageDialog && uiState.sourceMode == LibrarySourceMode.TRAKT) {
@@ -411,9 +533,11 @@ private fun LibrarySelectorsRow(
     primaryFocusRequester: FocusRequester,
     expandedPicker: String?,
     onExpandedChange: (String, Boolean) -> Unit,
+    viewMode: LibraryViewMode,
     onSelectList: (String) -> Unit,
     onSelectType: (LibraryTypeTab) -> Unit,
-    onSelectSort: (LibrarySortOption) -> Unit
+    onSelectSort: (LibrarySortOption) -> Unit,
+    onSelectViewMode: (LibraryViewMode) -> Unit
 ) {
     val selectedListLabel = listTabs.firstOrNull { it.key == selectedListKey }?.title ?: "Select"
     val selectedTypeLabel = selectedTypeTab?.let { localizedTypeLabel(it.key) } ?: stringResource(R.string.library_type_all)
@@ -443,7 +567,7 @@ private fun LibrarySelectorsRow(
                 Modifier.weight(1f)
             } else {
                 Modifier
-                    .width(420.dp)
+                    .weight(1f)
                     .focusRequester(primaryFocusRequester)
             },
             title = stringResource(R.string.library_filter_type),
@@ -472,6 +596,78 @@ private fun LibrarySelectorsRow(
                 }
             )
         }
+
+        LibraryDropdownPicker(
+            modifier = Modifier.weight(1f),
+            title = stringResource(R.string.library_filter_view),
+            value = stringResource(viewMode.labelResId),
+            selectedValue = viewMode.key,
+            expanded = expandedPicker == "view",
+            options = LibraryViewMode.entries.map { LibraryOption(stringResource(it.labelResId), it.key) },
+            onExpandedChange = { onExpandedChange("view", it) },
+            onSelect = { option -> onSelectViewMode(LibraryViewMode.fromKey(option.value)) }
+        )
+    }
+}
+
+@Composable
+private fun LibraryFiltersRow(
+    genres: List<String>,
+    decades: List<Int>,
+    selectedGenre: String?,
+    selectedDecade: Int?,
+    minRating: Float?,
+    expandedPicker: String?,
+    onExpandedChange: (String, Boolean) -> Unit,
+    onSelectGenre: (String?) -> Unit,
+    onSelectDecade: (Int?) -> Unit,
+    onSelectMinRating: (Float?) -> Unit
+) {
+    val anyLabel = stringResource(R.string.library_filter_any)
+    val anyOption = LibraryOption(anyLabel, "")
+    val ratingOptions = LibraryMinRatingOptions.map { rating ->
+        LibraryOption(stringResource(R.string.library_filter_rating_min, rating.toInt().toString()), rating.toInt().toString())
+    }
+    val decadeOptions = decades.map { decade ->
+        LibraryOption(stringResource(R.string.library_filter_decade_value, decade), decade.toString())
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        LibraryDropdownPicker(
+            modifier = Modifier.weight(1f),
+            title = stringResource(R.string.library_filter_genre),
+            value = selectedGenre ?: anyLabel,
+            selectedValue = selectedGenre.orEmpty(),
+            expanded = expandedPicker == "genre",
+            options = listOf(anyOption) + genres.map { LibraryOption(it, it) },
+            onExpandedChange = { onExpandedChange("genre", it) },
+            onSelect = { option -> onSelectGenre(option.value.ifBlank { null }) }
+        )
+
+        LibraryDropdownPicker(
+            modifier = Modifier.weight(1f),
+            title = stringResource(R.string.library_filter_rating),
+            value = ratingOptions.firstOrNull { it.value == minRating?.toInt()?.toString() }?.label ?: anyLabel,
+            selectedValue = minRating?.toInt()?.toString().orEmpty(),
+            expanded = expandedPicker == "rating",
+            options = listOf(anyOption) + ratingOptions,
+            onExpandedChange = { onExpandedChange("rating", it) },
+            onSelect = { option -> onSelectMinRating(option.value.toFloatOrNull()) }
+        )
+
+        LibraryDropdownPicker(
+            modifier = Modifier.weight(1f),
+            title = stringResource(R.string.library_filter_decade),
+            value = decadeOptions.firstOrNull { it.value == selectedDecade?.toString() }?.label ?: anyLabel,
+            selectedValue = selectedDecade?.toString().orEmpty(),
+            expanded = expandedPicker == "decade",
+            options = listOf(anyOption) + decadeOptions,
+            onExpandedChange = { onExpandedChange("decade", it) },
+            onSelect = { option -> onSelectDecade(option.value.toIntOrNull()) }
+        )
     }
 }
 

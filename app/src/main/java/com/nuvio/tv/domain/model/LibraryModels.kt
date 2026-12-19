@@ -87,6 +87,13 @@ data class ListMembershipChanges(
     val desiredMembership: Map<String, Boolean>
 )
 
+data class LibraryMetadataUpdate(
+    val itemId: String,
+    val itemType: String,
+    val rating: Float?,
+    val genres: List<String>
+)
+
 @Immutable
 data class LibraryEntryInput(
     val itemId: String,

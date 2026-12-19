@@ -3,6 +3,7 @@ package com.nuvio.tv.domain.repository
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.LibraryListTab
+import com.nuvio.tv.domain.model.LibraryMetadataUpdate
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.ListMembershipChanges
 import com.nuvio.tv.domain.model.ListMembershipSnapshot
@@ -38,4 +39,7 @@ interface LibraryRepository {
     suspend fun deletePersonalList(listId: String)
     suspend fun reorderPersonalLists(orderedListIds: List<String>)
     suspend fun refreshNow()
+
+    /** Fills in ratings/genres that are missing on locally saved items. */
+    suspend fun backfillMetadata(updates: List<LibraryMetadataUpdate>)
 }
