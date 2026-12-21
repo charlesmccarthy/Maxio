@@ -949,6 +949,7 @@
     <string name="library_sort_year_desc">Year ↓</string>
     <string name="library_sort_random">Random</string>
     <string name="library_sort_rating_desc">Rating ↓</string>
+    <string name="library_sort_rating_asc">Rating ↑</string>
     <string name="library_filter_view">View</string>
     <string name="library_view_rows">Rows</string>
     <string name="library_view_grid">Grid (all titles)</string>
@@ -957,6 +958,9 @@
     <string name="library_filter_decade">Decade</string>
     <string name="library_filter_any">Any</string>
     <string name="library_filter_rating_min">%1$s+</string>
+    <string name="library_filter_rating_range">%1$s – %2$s</string>
+    <string name="library_filter_rating_under">Under %1$s</string>
+    <string name="library_filter_selected_count">%1$d selected</string>
     <string name="library_filter_decade_value">%1$ds</string>
     <string name="library_grid_count">%1$d titles</string>
     <string name="library_empty_filtered_title">No titles match these filters</string>

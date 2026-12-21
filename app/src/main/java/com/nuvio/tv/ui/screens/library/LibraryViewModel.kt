@@ -65,11 +65,12 @@ enum class LibrarySortOption(
     YEAR_ASC("year_asc", R.string.library_sort_year_asc),
     YEAR_DESC("year_desc", R.string.library_sort_year_desc),
     RATING_DESC("rating_desc", R.string.library_sort_rating_desc),
+    RATING_ASC("rating_asc", R.string.library_sort_rating_asc),
     RANDOM("random", R.string.library_sort_random);
 
     companion object {
-        val TraktOptions = listOf(DEFAULT, ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RANDOM)
-        val LocalOptions = listOf(ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RANDOM)
+        val TraktOptions = listOf(DEFAULT, ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RATING_ASC, RANDOM)
+        val LocalOptions = listOf(ADDED_DESC, ADDED_ASC, TITLE_ASC, TITLE_DESC, YEAR_ASC, YEAR_DESC, RATING_DESC, RATING_ASC, RANDOM)
         fun fromKey(key: String): LibrarySortOption? = entries.find { it.key == key }
     }
 }
@@ -88,7 +89,19 @@ enum class LibraryViewMode(
     }
 }
 
-val LibraryMinRatingOptions = listOf(6f, 7f, 8f)
+enum class LibraryRatingBand(val key: String, val min: Float, val maxExclusive: Float) {
+    EIGHT_PLUS("8", 8f, Float.MAX_VALUE),
+    SEVEN("7", 7f, 8f),
+    SIX("6", 6f, 7f),
+    FIVE("5", 5f, 6f),
+    UNDER_FIVE("0", 0f, 5f);
+
+    fun contains(rating: Float): Boolean = rating >= min && rating < maxExclusive
+
+    companion object {
+        fun fromKey(key: String): LibraryRatingBand? = entries.find { it.key == key }
+    }
+}
 
 data class LibraryListEditorState(
     val mode: Mode,
@@ -124,9 +137,9 @@ data class LibraryUiState(
     val viewMode: LibraryViewMode = LibraryViewMode.ROWS,
     val availableGenres: List<String> = emptyList(),
     val availableDecades: List<Int> = emptyList(),
-    val selectedGenre: String? = null,
-    val selectedDecade: Int? = null,
-    val minRating: Float? = null,
+    val selectedGenres: Set<String> = emptySet(),
+    val selectedDecades: Set<Int> = emptySet(),
+    val selectedRatingBands: Set<LibraryRatingBand> = emptySet(),
     val posterCardWidthDp: Int = 126,
     val posterCardCornerRadiusDp: Int = 12,
     val isLoading: Boolean = true,
@@ -395,16 +408,29 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun onSelectGenre(genre: String?) {
-        _uiState.update { it.copy(selectedGenre = genre).withVisibleItems() }
+    // A null argument clears the filter ("Any"); otherwise the value is toggled.
+    fun onToggleGenre(genre: String?) {
+        _uiState.update {
+            it.copy(selectedGenres = it.selectedGenres.toggled(genre)).withVisibleItems()
+        }
     }
 
-    fun onSelectDecade(decade: Int?) {
-        _uiState.update { it.copy(selectedDecade = decade).withVisibleItems() }
+    fun onToggleDecade(decade: Int?) {
+        _uiState.update {
+            it.copy(selectedDecades = it.selectedDecades.toggled(decade)).withVisibleItems()
+        }
     }
 
-    fun onSelectMinRating(minRating: Float?) {
-        _uiState.update { it.copy(minRating = minRating).withVisibleItems() }
+    fun onToggleRatingBand(band: LibraryRatingBand?) {
+        _uiState.update {
+            it.copy(selectedRatingBands = it.selectedRatingBands.toggled(band)).withVisibleItems()
+        }
+    }
+
+    private fun <T> Set<T>.toggled(value: T?): Set<T> = when {
+        value == null -> emptySet()
+        value in this -> this - value
+        else -> this + value
     }
 
     fun onSelectSortOption(option: LibrarySortOption) {
@@ -1059,6 +1085,7 @@ class LibraryViewModel @Inject constructor(
             LibrarySortOption.YEAR_ASC -> "Older Releases"
             LibrarySortOption.YEAR_DESC -> "Newest Releases"
             LibrarySortOption.RATING_DESC -> "Highest Rated"
+            LibrarySortOption.RATING_ASC -> "Lowest Rated"
             LibrarySortOption.RANDOM -> "Shuffle Picks"
         }
     }
@@ -1073,6 +1100,7 @@ class LibraryViewModel @Inject constructor(
             LibrarySortOption.YEAR_ASC -> "Sorted by release year"
             LibrarySortOption.YEAR_DESC -> "Sorted by release year"
             LibrarySortOption.RATING_DESC -> "Best rated first"
+            LibrarySortOption.RATING_ASC -> "Worst rated first"
             LibrarySortOption.RANDOM -> "A fresh mix from your library"
         }
     }
@@ -1111,13 +1139,16 @@ class LibraryViewModel @Inject constructor(
         val decades = scopedItems.mapNotNull { it.releaseYear()?.let { year -> year / 10 * 10 } }
             .distinct()
             .sortedDescending()
-        val activeGenre = selectedGenre?.takeIf { selected -> genres.any { it.equals(selected, ignoreCase = true) } }
-        val activeDecade = selectedDecade?.takeIf { it in decades }
+        val activeGenres = selectedGenres.filterTo(mutableSetOf()) { it in genres }
+        val activeDecades = selectedDecades.filterTo(mutableSetOf()) { it in decades }
+        val genreKeys = activeGenres.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
 
+        // Within one filter any selected value matches; the three filters narrow each other.
         val listFiltered = scopedItems.filter { entry ->
-            (activeGenre == null || entry.genres.any { it.trim().equals(activeGenre, ignoreCase = true) }) &&
-                (activeDecade == null || entry.releaseYear()?.let { it / 10 * 10 } == activeDecade) &&
-                (minRating == null || (entry.imdbRating ?: -1f) >= minRating)
+            (genreKeys.isEmpty() || entry.genres.any { it.trim().lowercase(Locale.ROOT) in genreKeys }) &&
+                (activeDecades.isEmpty() || entry.releaseYear()?.let { it / 10 * 10 } in activeDecades) &&
+                (selectedRatingBands.isEmpty() ||
+                    entry.imdbRating?.let { rating -> selectedRatingBands.any { it.contains(rating) } } == true)
         }
 
         val sorted = when (selectedSortOption) {
@@ -1164,6 +1195,12 @@ class LibraryViewModel @Inject constructor(
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.ifBlank { it.id } }
                     .thenBy { it.id }
             )
+            // Unrated titles go last here too, not first.
+            LibrarySortOption.RATING_ASC -> listFiltered.sortedWith(
+                compareBy<LibraryEntry> { it.imdbRating ?: Float.MAX_VALUE }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.ifBlank { it.id } }
+                    .thenBy { it.id }
+            )
             LibrarySortOption.RANDOM -> {
                 val incomingByKey = listFiltered.associateBy(::libraryEntryContentKey)
                 val incomingKeys = listFiltered.map(::libraryEntryContentKey)
@@ -1189,8 +1226,8 @@ class LibraryViewModel @Inject constructor(
             visibleItems = sorted,
             availableGenres = genres,
             availableDecades = decades,
-            selectedGenre = activeGenre,
-            selectedDecade = activeDecade,
+            selectedGenres = activeGenres,
+            selectedDecades = activeDecades,
             appliedRandomSortVersion = if (selectedSortOption == LibrarySortOption.RANDOM) {
                 sortSelectionVersion
             } else {

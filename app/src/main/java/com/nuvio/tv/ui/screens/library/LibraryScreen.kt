@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
@@ -327,27 +328,25 @@ fun LibraryScreen(
                 LibraryFiltersRow(
                     genres = uiState.availableGenres,
                     decades = uiState.availableDecades,
-                    selectedGenre = uiState.selectedGenre,
-                    selectedDecade = uiState.selectedDecade,
-                    minRating = uiState.minRating,
+                    selectedGenres = uiState.selectedGenres,
+                    selectedDecades = uiState.selectedDecades,
+                    selectedRatingBands = uiState.selectedRatingBands,
                     expandedPicker = expandedPicker,
                     onExpandedChange = { picker, shouldExpand ->
                         expandedPicker = if (shouldExpand) picker else null
                     },
-                    onSelectGenre = { genre ->
+                    // These menus stay open so several values can be ticked; Back closes them.
+                    onToggleGenre = { genre ->
                         lastFocusedGridIndex = -1
-                        viewModel.onSelectGenre(genre)
-                        expandedPicker = null
+                        viewModel.onToggleGenre(genre)
                     },
-                    onSelectDecade = { decade ->
+                    onToggleDecade = { decade ->
                         lastFocusedGridIndex = -1
-                        viewModel.onSelectDecade(decade)
-                        expandedPicker = null
+                        viewModel.onToggleDecade(decade)
                     },
-                    onSelectMinRating = { rating ->
+                    onToggleRatingBand = { band ->
                         lastFocusedGridIndex = -1
-                        viewModel.onSelectMinRating(rating)
-                        expandedPicker = null
+                        viewModel.onToggleRatingBand(band)
                     }
                 )
             }
@@ -377,9 +376,9 @@ fun LibraryScreen(
                     LibrarySourceMode.LOCAL -> stringResource(R.string.library_empty_local_subtitle)
                     LibrarySourceMode.TRAKT -> stringResource(R.string.library_empty_trakt_subtitle)
                 }
-                val filtersActive = uiState.selectedGenre != null ||
-                    uiState.selectedDecade != null ||
-                    uiState.minRating != null
+                val filtersActive = uiState.selectedGenres.isNotEmpty() ||
+                    uiState.selectedDecades.isNotEmpty() ||
+                    uiState.selectedRatingBands.isNotEmpty()
                 EmptyScreenState(
                     title = if (filtersActive) stringResource(R.string.library_empty_filtered_title) else title,
                     subtitle = if (filtersActive) stringResource(R.string.library_empty_filtered_subtitle) else subtitle,
@@ -614,23 +613,46 @@ private fun LibrarySelectorsRow(
 private fun LibraryFiltersRow(
     genres: List<String>,
     decades: List<Int>,
-    selectedGenre: String?,
-    selectedDecade: Int?,
-    minRating: Float?,
+    selectedGenres: Set<String>,
+    selectedDecades: Set<Int>,
+    selectedRatingBands: Set<LibraryRatingBand>,
     expandedPicker: String?,
     onExpandedChange: (String, Boolean) -> Unit,
-    onSelectGenre: (String?) -> Unit,
-    onSelectDecade: (Int?) -> Unit,
-    onSelectMinRating: (Float?) -> Unit
+    onToggleGenre: (String?) -> Unit,
+    onToggleDecade: (Int?) -> Unit,
+    onToggleRatingBand: (LibraryRatingBand?) -> Unit
 ) {
     val anyLabel = stringResource(R.string.library_filter_any)
     val anyOption = LibraryOption(anyLabel, "")
-    val ratingOptions = LibraryMinRatingOptions.map { rating ->
-        LibraryOption(stringResource(R.string.library_filter_rating_min, rating.toInt().toString()), rating.toInt().toString())
+    val genreOptions = genres.map { LibraryOption(it, it) }
+    val ratingOptions = LibraryRatingBand.entries.map { band ->
+        val label = when (band) {
+            LibraryRatingBand.EIGHT_PLUS -> stringResource(R.string.library_filter_rating_min, "8")
+            LibraryRatingBand.UNDER_FIVE -> stringResource(R.string.library_filter_rating_under, "5")
+            else -> stringResource(
+                R.string.library_filter_rating_range,
+                band.min.toInt().toString(),
+                "${band.min.toInt()}.9"
+            )
+        }
+        LibraryOption(label, band.key)
     }
     val decadeOptions = decades.map { decade ->
         LibraryOption(stringResource(R.string.library_filter_decade_value, decade), decade.toString())
     }
+
+    @Composable
+    fun summary(options: List<LibraryOption>, selected: Set<String>): String {
+        val labels = options.filter { it.value in selected }.map { it.label }
+        return when {
+            labels.isEmpty() -> anyLabel
+            labels.size <= 2 -> labels.joinToString(", ")
+            else -> stringResource(R.string.library_filter_selected_count, labels.size)
+        }
+    }
+
+    val selectedRatingKeys = selectedRatingBands.mapTo(mutableSetOf()) { it.key }
+    val selectedDecadeKeys = selectedDecades.mapTo(mutableSetOf()) { it.toString() }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -639,34 +661,37 @@ private fun LibraryFiltersRow(
         LibraryDropdownPicker(
             modifier = Modifier.weight(1f),
             title = stringResource(R.string.library_filter_genre),
-            value = selectedGenre ?: anyLabel,
-            selectedValue = selectedGenre.orEmpty(),
+            value = summary(genreOptions, selectedGenres),
+            selectedValue = null,
+            selectedValues = selectedGenres.ifEmpty { setOf("") },
             expanded = expandedPicker == "genre",
-            options = listOf(anyOption) + genres.map { LibraryOption(it, it) },
+            options = listOf(anyOption) + genreOptions,
             onExpandedChange = { onExpandedChange("genre", it) },
-            onSelect = { option -> onSelectGenre(option.value.ifBlank { null }) }
+            onSelect = { option -> onToggleGenre(option.value.ifBlank { null }) }
         )
 
         LibraryDropdownPicker(
             modifier = Modifier.weight(1f),
             title = stringResource(R.string.library_filter_rating),
-            value = ratingOptions.firstOrNull { it.value == minRating?.toInt()?.toString() }?.label ?: anyLabel,
-            selectedValue = minRating?.toInt()?.toString().orEmpty(),
+            value = summary(ratingOptions, selectedRatingKeys),
+            selectedValue = null,
+            selectedValues = selectedRatingKeys.ifEmpty { setOf("") },
             expanded = expandedPicker == "rating",
             options = listOf(anyOption) + ratingOptions,
             onExpandedChange = { onExpandedChange("rating", it) },
-            onSelect = { option -> onSelectMinRating(option.value.toFloatOrNull()) }
+            onSelect = { option -> onToggleRatingBand(LibraryRatingBand.fromKey(option.value)) }
         )
 
         LibraryDropdownPicker(
             modifier = Modifier.weight(1f),
             title = stringResource(R.string.library_filter_decade),
-            value = decadeOptions.firstOrNull { it.value == selectedDecade?.toString() }?.label ?: anyLabel,
-            selectedValue = selectedDecade?.toString().orEmpty(),
+            value = summary(decadeOptions, selectedDecadeKeys),
+            selectedValue = null,
+            selectedValues = selectedDecadeKeys.ifEmpty { setOf("") },
             expanded = expandedPicker == "decade",
             options = listOf(anyOption) + decadeOptions,
             onExpandedChange = { onExpandedChange("decade", it) },
-            onSelect = { option -> onSelectDecade(option.value.toIntOrNull()) }
+            onSelect = { option -> onToggleDecade(option.value.toIntOrNull()) }
         )
     }
 }
@@ -678,6 +703,7 @@ private fun LibraryDropdownPicker(
     title: String,
     value: String,
     selectedValue: String?,
+    selectedValues: Set<String>? = null,
     expanded: Boolean,
     options: List<LibraryOption>,
     onExpandedChange: (Boolean) -> Unit,
@@ -762,7 +788,7 @@ private fun LibraryDropdownPicker(
             border = BorderStroke(1.dp, NuvioColors.Border)
         ) {
             options.forEach { option ->
-                val isSelected = option.value == selectedValue
+                val isSelected = selectedValues?.contains(option.value) ?: (option.value == selectedValue)
                 val isOptionFocused = option.value == focusedOptionValue
                 val itemTextColor = when {
                     isOptionFocused -> NuvioColors.OnSecondary
@@ -797,6 +823,17 @@ private fun LibraryDropdownPicker(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    },
+                    trailingIcon = if (selectedValues != null && isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = itemTextColor
+                            )
+                        }
+                    } else {
+                        null
                     },
                     onClick = { onSelect(option) },
                     colors = MenuDefaults.itemColors(
