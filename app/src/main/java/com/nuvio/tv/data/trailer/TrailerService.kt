@@ -9,6 +9,7 @@ import com.nuvio.tv.data.remote.api.TrailerApi
 import java.net.URI
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -19,11 +20,15 @@ private const val TAG = "TrailerService"
 private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 
+// Trailers and teasers tried per title before giving up.
+private const val MAX_TMDB_CANDIDATES = 3
+
 @Singleton
 class TrailerService @Inject constructor(
     private val trailerApi: TrailerApi,
     private val tmdbApi: TmdbApi,
     private val inAppYouTubeExtractor: InAppYouTubeExtractor,
+    private val trailerLinkCache: TrailerLinkCache,
     private val tmdbSettingsDataStore: TmdbSettingsDataStore,
     private val tmdbService: TmdbService
 ) {
@@ -31,7 +36,8 @@ class TrailerService @Inject constructor(
     private val cache = ConcurrentHashMap<String, TrailerPlaybackSource>()
     private val NEGATIVE_CACHE = TrailerPlaybackSource(videoUrl = "")
     // Session cache: youtubeVideoId -> resolved playback source (success-only)
-    private val youtubeSourceCache = ConcurrentHashMap<String, TrailerPlaybackSource>()
+    private val youtubeSourceCache get() = trailerLinkCache
+    private val extractionLocks = ConcurrentHashMap<String, Mutex>()
 
     /**
      * Search for a trailer by title, year, tmdbId, and type.
@@ -47,8 +53,14 @@ class TrailerService @Inject constructor(
 
         cache[cacheKey]?.let { cached ->
             val hit = cached !== NEGATIVE_CACHE
-            Log.d(TAG, "Cache hit for $cacheKey: $hit")
-            return@withContext if (hit) cached else null
+            // YouTube's links stop working after a few hours; an app left open for days
+            // must look the trailer up again rather than hand out a dead link.
+            if (hit && trailerLinkCache.isExpired(cached)) {
+                cache.remove(cacheKey)
+            } else {
+                Log.d(TAG, "Cache hit for $cacheKey: $hit")
+                return@withContext if (hit) cached else null
+            }
         }
 
         try {
@@ -66,7 +78,11 @@ class TrailerService @Inject constructor(
                 return@withContext tmdbSource
             }
             Log.w(TAG, "TMDB path exhausted; no YouTube trailer key resolved for backend /trailer fallback")
-            cache[cacheKey] = NEGATIVE_CACHE
+            // A refusal from YouTube says nothing about the title: leave it uncached so it is
+            // tried again once the pause is over, instead of "no trailer" for the whole session.
+            if (!YouTubeRateLimitGate.isPaused()) {
+                cache[cacheKey] = NEGATIVE_CACHE
+            }
             null
         } catch (e: Exception) {
             Log.e(TAG, "Error fetching trailer for $title: ${e.message}", e)
@@ -117,7 +133,8 @@ class TrailerService @Inject constructor(
         val candidates = rankTmdbVideoCandidates(tmdbResults)
         Log.d(TAG, "TMDB candidate count: ${candidates.size}")
 
-        for (candidate in candidates) {
+        for (candidate in candidates.take(MAX_TMDB_CANDIDATES)) {
+            if (YouTubeRateLimitGate.isPaused()) break
             val key = candidate.key?.trim().orEmpty()
             if (key.isBlank()) continue
             Log.d(
@@ -162,8 +179,19 @@ class TrailerService @Inject constructor(
                 }
             }
 
-            Log.d(TAG, "Attempting in-app YouTube extraction for ${summarizeUrl(youtubeUrl)}")
-            val localSource = inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl)
+            // Several screens can ask for the same video at once; extract it once and let the
+            // others pick the result up from the cache.
+            val extractionLock = youtubeKey?.let { extractionLocks.getOrPut(it) { Mutex() } }
+            extractionLock?.lock()
+            val localSource = try {
+                youtubeKey?.let { youtubeSourceCache[it] }?.let { cached -> return@withContext cached }
+                Log.d(TAG, "Attempting in-app YouTube extraction for ${summarizeUrl(youtubeUrl)}")
+                inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl)?.also { source ->
+                    if (!youtubeKey.isNullOrBlank()) youtubeSourceCache[youtubeKey] = source
+                }
+            } finally {
+                extractionLock?.unlock()
+            }
             if (localSource != null) {
                 if (!youtubeKey.isNullOrBlank()) {
                     youtubeSourceCache[youtubeKey] = localSource
@@ -175,6 +203,9 @@ class TrailerService @Inject constructor(
                 )
                 return@withContext localSource
             }
+
+            // While YouTube is refusing this device there is nothing more to try right now.
+            if (YouTubeRateLimitGate.isPaused()) return@withContext null
 
             // Fallback to remote trailer resolver if in-app extraction fails.
             Log.w(TAG, "In-app extraction failed, falling back to backend resolver for ${summarizeUrl(youtubeUrl)}")

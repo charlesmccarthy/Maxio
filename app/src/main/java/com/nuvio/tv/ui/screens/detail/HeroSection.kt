@@ -358,7 +358,9 @@ fun HeroContentSection(
                             text = meta.description,
                             style = MaterialTheme.typography.bodyMedium,
                             color = NuvioColors.TextPrimary,
-                            overflow = TextOverflow.Clip,
+                            // Leave room for the "For you" line so the hero still fits the screen.
+                            maxLines = if (whyLine.isNullOrBlank()) Int.MAX_VALUE else 4,
+                            overflow = if (whyLine.isNullOrBlank()) TextOverflow.Clip else TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth(0.6f)
                                 .padding(bottom = 12.dp)

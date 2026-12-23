@@ -899,6 +899,14 @@ fun NuvioNavHost(
             )
         }
 
+        composable(Screen.Reels.route) {
+            com.nuvio.tv.ui.screens.reels.ReelsScreen(
+                onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
+                    navController.navigate(Screen.Detail.createRoute(itemId, itemType, addonBaseUrl))
+                }
+            )
+        }
+
         composable(Screen.Library.route) {
             LibraryScreen(
                 showBuiltInHeader = !hideBuiltInHeaders,

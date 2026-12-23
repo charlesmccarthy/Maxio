@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -408,6 +409,7 @@ class MainActivity : ComponentActivity() {
                             Screen.Search.route,
                             Screen.Discovery.route,
                             Screen.Library.route,
+                            Screen.Reels.route,
                             Screen.Settings.route,
                             Screen.AddonManager.route
                         )
@@ -417,6 +419,7 @@ class MainActivity : ComponentActivity() {
                     val strNavSearch = stringResource(R.string.nav_search)
                     val strNavDiscover = stringResource(R.string.nav_discover)
                     val strNavLibrary = stringResource(R.string.nav_library)
+                    val strNavReels = stringResource(R.string.nav_reels)
                     val strNavAddons = stringResource(R.string.nav_addons)
                     val strNavSettings = stringResource(R.string.nav_settings)
                     val drawerItems = remember(
@@ -424,6 +427,7 @@ class MainActivity : ComponentActivity() {
                         strNavSearch,
                         strNavDiscover,
                         strNavLibrary,
+                        strNavReels,
                         strNavAddons,
                         strNavSettings
                     ) {
@@ -447,6 +451,11 @@ class MainActivity : ComponentActivity() {
                                 route = Screen.Library.route,
                                 label = strNavLibrary,
                                 iconRes = R.raw.sidebar_library
+                            ),
+                            DrawerItem(
+                                route = Screen.Reels.route,
+                                label = strNavReels,
+                                icon = Icons.Default.PlayCircle
                             ),
                             DrawerItem(
                                 route = Screen.AddonManager.route,

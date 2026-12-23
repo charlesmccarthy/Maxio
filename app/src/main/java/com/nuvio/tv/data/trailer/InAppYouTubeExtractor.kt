@@ -7,6 +7,9 @@ import com.nuvio.tv.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -25,6 +28,7 @@ import javax.inject.Singleton
 
 private const val TAG = "InAppYouTubeExtractor"
 private const val EXTRACTOR_TIMEOUT_MS = 30_000L
+private const val MIN_LOOKUP_GAP_MS = 700L
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
@@ -156,15 +160,42 @@ class InAppYouTubeExtractor @Inject constructor() {
     suspend fun extractPlaybackSource(youtubeUrl: String): TrailerPlaybackSource? = withContext(Dispatchers.IO) {
         if (youtubeUrl.isBlank()) return@withContext null
 
-        Log.d(TAG, "Starting Kotlin extraction for ${summarizeUrl(youtubeUrl)}")
-        val source = try {
-            withTimeout(EXTRACTOR_TIMEOUT_MS) {
-                extractPlaybackSourceInternal(youtubeUrl)
-            }
-        } catch (error: Exception) {
-            Log.w(TAG, "Kotlin extractor failed for $youtubeUrl: ${error.message}")
-            null
+        if (YouTubeRateLimitGate.isPaused()) {
+            Log.w(TAG, "Skipping extraction for ${summarizeUrl(youtubeUrl)}: paused after a YouTube refusal")
+            return@withContext null
         }
+
+        // One lookup at a time, with a short gap between them. YouTube answers bursts of
+        // lookups (fast scrolling, several screens asking at once) with its bot check, even
+        // though the same requests pass when spaced out.
+        lookupLock.withLock {
+            val wait = MIN_LOOKUP_GAP_MS - (System.currentTimeMillis() - lastLookupFinishedAtMs)
+            if (wait > 0) delay(wait)
+            try {
+                extractThrottled(youtubeUrl)
+            } finally {
+                lastLookupFinishedAtMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private val lookupLock = Mutex()
+
+    @Volatile
+    private var lastLookupFinishedAtMs = 0L
+
+    private suspend fun extractThrottled(youtubeUrl: String): TrailerPlaybackSource? {
+        if (YouTubeRateLimitGate.isPaused()) return null
+        Log.d(TAG, "Starting Kotlin extraction for ${summarizeUrl(youtubeUrl)}")
+        // The first client normally has everything, so the others are only asked when it
+        // comes up empty. Asking all of them every time tripled the requests sent to YouTube.
+        val source = extractWithClients(youtubeUrl, CLIENTS.take(1))
+            ?: if (CLIENTS.size > 1 && !YouTubeRateLimitGate.isPaused()) {
+                extractWithClients(youtubeUrl, CLIENTS.drop(1))
+            } else {
+                null
+            }
+        if (source != null) YouTubeRateLimitGate.onSuccess()
 
         if (source == null) {
             Log.w(TAG, "Kotlin extraction returned no playable source for ${summarizeUrl(youtubeUrl)}")
@@ -176,7 +207,7 @@ class InAppYouTubeExtractor @Inject constructor() {
             )
         }
 
-        source
+        return source
     }
 
     // The innertube API key and visitorData are session-stable, not per-video; caching
@@ -187,7 +218,27 @@ class InAppYouTubeExtractor @Inject constructor() {
     @Volatile
     private var cachedWatchConfigAtMs: Long = 0L
 
-    private suspend fun extractPlaybackSourceInternal(youtubeUrl: String): TrailerPlaybackSource? {
+    private suspend fun extractWithClients(
+        youtubeUrl: String,
+        clients: List<YouTubeClient>
+    ): TrailerPlaybackSource? = try {
+        withTimeout(EXTRACTOR_TIMEOUT_MS) {
+            extractPlaybackSourceInternal(youtubeUrl, clients)
+        }
+    } catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) {
+        Log.w(TAG, "Kotlin extractor timed out for $youtubeUrl")
+        null
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w(TAG, "Kotlin extractor failed for $youtubeUrl: ${error.message}")
+        null
+    }
+
+    private suspend fun extractPlaybackSourceInternal(
+        youtubeUrl: String,
+        clients: List<YouTubeClient>
+    ): TrailerPlaybackSource? {
         val videoId = extractVideoId(youtubeUrl) ?: return null
 
         val cached = cachedWatchConfig
@@ -202,6 +253,7 @@ class InAppYouTubeExtractor @Inject constructor() {
                 method = "GET",
                 headers = DEFAULT_HEADERS
             )
+            if (watchResponse.status == 429) YouTubeRateLimitGate.onRateLimited()
             if (!watchResponse.ok) {
                 throw IllegalStateException("Failed to fetch watch page (${watchResponse.status})")
             }
@@ -214,17 +266,20 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
         val apiKey = watchConfig.apiKey
             ?: throw IllegalStateException("Unable to extract INNERTUBE_API_KEY")
+        Log.d(
+            TAG,
+            "Watch config: ${if (watchConfig === cached) "cached" else "fresh"}, " +
+                "visitor identity ${if (watchConfig.visitorData.isNullOrBlank()) "MISSING" else "present"}"
+        )
 
         val progressive = java.util.Collections.synchronizedList(mutableListOf<StreamCandidate>())
         val adaptiveVideo = java.util.Collections.synchronizedList(mutableListOf<StreamCandidate>())
         val adaptiveAudio = java.util.Collections.synchronizedList(mutableListOf<StreamCandidate>())
         val manifestUrls = java.util.Collections.synchronizedList(mutableListOf<Triple<String, Int, String>>())
 
-        // Query all clients concurrently — sequentially this cost ~1.5s of extraction
-        // latency even when the first client had everything we needed.
-        coroutineScope {
-            CLIENTS.map { client ->
-                async {
+        for (client in clients) {
+            if (YouTubeRateLimitGate.isPaused()) break
+            run clientAttempt@{
                     try {
                 val playerResponse = fetchPlayerResponse(
                     apiKey = apiKey,
@@ -234,7 +289,14 @@ class InAppYouTubeExtractor @Inject constructor() {
                     cookieHeader = null
                 )
 
-                val streamingData = playerResponse.mapValue("streamingData") ?: return@async
+                // The main client being told to prove it is not a bot is YouTube's soft refusal.
+                val refusal = playerResponse.mapValue("playabilityStatus")?.stringValue("reason").orEmpty()
+                if (client.key == CLIENTS.first().key && refusal.contains("not a bot", ignoreCase = true)) {
+                    Log.w(TAG, "Client ${client.key} was asked to confirm it is not a bot")
+                    YouTubeRateLimitGate.onBotCheck()
+                }
+
+                val streamingData = playerResponse.mapValue("streamingData") ?: return@clientAttempt
                 val hlsManifestUrl = streamingData.stringValue("hlsManifestUrl")
                 if (!hlsManifestUrl.isNullOrBlank()) {
                     manifestUrls += Triple(client.key, client.priority, hlsManifestUrl)
@@ -317,7 +379,6 @@ class InAppYouTubeExtractor @Inject constructor() {
                 }
             }
                 }
-            }.forEach { it.await() }
         }
 
         if (manifestUrls.isEmpty() && progressive.isEmpty() && adaptiveVideo.isEmpty() && adaptiveAudio.isEmpty()) {
@@ -495,6 +556,7 @@ class InAppYouTubeExtractor @Inject constructor() {
             headers = headers,
             body = gson.toJson(payload)
         )
+        if (response.status == 429) YouTubeRateLimitGate.onRateLimited()
         if (!response.ok) {
             val preview = response.body.take(200)
             throw IllegalStateException("player API ${client.key} failed (${response.status}): $preview")

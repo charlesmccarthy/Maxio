@@ -32,9 +32,17 @@ class MovieGoatedRecsService @Inject constructor(
     private val cache = ConcurrentHashMap<String, List<MetaPreview>>()
 
     suspend fun similarTo(tmdbId: Int, isTv: Boolean, maxItems: Int = 20): List<MetaPreview> =
+        recommendationsFor(listOf("${if (isTv) "t" else "m"}$tmdbId"), maxItems)
+
+    /**
+     * Picks for up to six seeds at once; each seed is "m<tmdb id>" for a movie or
+     * "t<tmdb id>" for a show. Titles that match several seeds rank first.
+     */
+    suspend fun recommendationsFor(seedKeys: List<String>, maxItems: Int = 60): List<MetaPreview> =
         withContext(Dispatchers.IO) {
-            val seed = "${if (isTv) "t" else "m"}$tmdbId"
-            cache[seed]?.let { return@withContext it }
+            val seed = seedKeys.take(6).joinToString(",")
+            if (seed.isBlank()) return@withContext emptyList()
+            cache[seed]?.let { return@withContext it.take(maxItems) }
             try {
                 val request = Request.Builder().url("$BASE_URL?s=$seed").get().build()
                 val body = okHttpClient.newCall(request).execute().use { response ->
