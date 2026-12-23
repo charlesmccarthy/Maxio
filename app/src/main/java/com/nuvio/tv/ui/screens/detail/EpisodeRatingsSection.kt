@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -146,111 +150,108 @@ fun EpisodeRatingsSection(
                 )
             }
             else -> {
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRestorer(),
-                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(seasonNumbers, key = { it }) { season ->
-                        val isSelected = season == selectedSeason
-                        val modifierWithRequester = if (firstItemFocusRequester != null && season == selectedSeason) {
-                            Modifier.focusRequester(firstItemFocusRequester)
-                        } else {
-                            Modifier.focusRequester(seasonFocusRequesters.getValue(season))
-                        }
-
-                        Card(
-                            onClick = { selectedSeason = season },
-                            modifier = modifierWithRequester
-                                .then(upFocusModifier)
-                                .onFocusChanged { state ->
-                                    if (state.isFocused && selectedSeason != season) {
-                                        selectedSeason = season
-                                    }
-                                },
-                            shape = CardDefaults.shape(shape = RoundedCornerShape(14.dp)),
-                            colors = CardDefaults.colors(
-                                containerColor = if (isSelected) {
-                                    NuvioColors.FocusBackground
-                                } else {
-                                    NuvioColors.BackgroundCard
-                                },
-                                focusedContainerColor = NuvioColors.FocusBackground
-                            ),
-                            border = CardDefaults.border(
-                                focusedBorder = Border(
-                                    border = BorderStroke(2.dp, NuvioColors.FocusRing),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                            ),
-                            scale = CardDefaults.scale(focusedScale = 1f)
-                        ) {
-                            Text(
-                                text = "S$season",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NuvioColors.TextPrimary,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                            )
-                        }
+                val episodesBySeason = remember(episodes, seasonNumbers) {
+                    seasonNumbers.associateWith { season ->
+                        episodes.filter { it.season == season && it.episode != null }.sortedBy { it.episode }
                     }
                 }
-
-                Text(
-                    text = stringResource(R.string.ratings_season_summary, selectedSeason, episodesForSeason.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NuvioColors.TextTertiary,
-                    modifier = Modifier.padding(horizontal = 48.dp, vertical = 2.dp)
-                )
-
-                LazyRow(
+                val maxEpisodes = remember(episodesBySeason) {
+                    episodesBySeason.values.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                }
+                // One row per season, one cell per episode, coloured by rating, so a show's
+                // high and low stretches can be seen at a glance.
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRestorer(),
-                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 44.dp, vertical = 6.dp)
                 ) {
-                    items(seasonRatings, key = { it.id }) { episodeRating ->
-                        val selectedSeasonUpRequester = firstItemFocusRequester ?: seasonFocusRequesters[selectedSeason]
+                    val labelWidth = 40.dp
+                    val averageWidth = 64.dp
+                    val gap = 3.dp
+                    val cellWidth = ((maxWidth - labelWidth - averageWidth - 16.dp - gap * maxEpisodes) / maxEpisodes)
+                        .coerceIn(8.dp, 38.dp)
+                    val showNumbers = cellWidth >= 26.dp
 
-                        Card(
-                            onClick = { },
-                            modifier = if (selectedSeasonUpRequester != null) {
-                                Modifier.focusProperties { up = selectedSeasonUpRequester }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        seasonNumbers.forEachIndexed { index, season ->
+                            val seasonEpisodes = episodesBySeason[season].orEmpty()
+                            val seasonValues = seasonEpisodes.mapNotNull { episode ->
+                                episode.episode?.let { ratings[season to it] }
+                            }
+                            val rowModifier = if (index == 0 && firstItemFocusRequester != null) {
+                                Modifier.focusRequester(firstItemFocusRequester).then(upFocusModifier)
                             } else {
-                                Modifier
-                            },
-                            shape = CardDefaults.shape(shape = RoundedCornerShape(14.dp)),
-                            colors = CardDefaults.colors(
-                                containerColor = episodeRating.chipColor,
-                                focusedContainerColor = episodeRating.chipColor
-                            ),
-                            border = CardDefaults.border(
-                                focusedBorder = Border(
-                                    border = BorderStroke(2.dp, NuvioColors.FocusRing),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                            ),
-                            scale = CardDefaults.scale(focusedScale = 1.03f)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .size(width = 72.dp, height = 46.dp)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                Modifier.focusRequester(seasonFocusRequesters.getValue(season))
+                            }
+                            Card(
+                                onClick = { },
+                                modifier = rowModifier,
+                                shape = CardDefaults.shape(shape = RoundedCornerShape(8.dp)),
+                                colors = CardDefaults.colors(
+                                    containerColor = Color.Transparent,
+                                    focusedContainerColor = NuvioColors.FocusBackground
+                                ),
+                                border = CardDefaults.border(
+                                    focusedBorder = Border(
+                                        border = BorderStroke(2.dp, NuvioColors.FocusRing),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                ),
+                                scale = CardDefaults.scale(focusedScale = 1f)
                             ) {
-                                Text(
-                                    text = "E${episodeRating.episodeNumber}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = episodeRating.chipTextColor
-                                )
-                                Text(
-                                    text = episodeRating.ratingText,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = episodeRating.chipTextColor
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "S$season",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NuvioColors.TextSecondary,
+                                        modifier = Modifier.width(labelWidth)
+                                    )
+                                    Row(
+                                        modifier = Modifier.width((cellWidth + gap) * maxEpisodes),
+                                        horizontalArrangement = Arrangement.spacedBy(gap)
+                                    ) {
+                                        seasonEpisodes.forEach { episode ->
+                                            val rating = episode.episode?.let { ratings[season to it] }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = cellWidth, height = 24.dp)
+                                                    .background(
+                                                        color = rating?.let(::ratingColor) ?: defaultChipColor,
+                                                        shape = RoundedCornerShape(4.dp)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (showNumbers && rating != null) {
+                                                    Text(
+                                                        text = String.format("%.1f", rating),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ratingTextColor(rating),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = if (seasonValues.isEmpty()) {
+                                            "—"
+                                        } else {
+                                            stringResource(
+                                                R.string.ratings_season_average,
+                                                String.format("%.1f", seasonValues.average())
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = NuvioColors.TextSecondary,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .padding(start = 8.dp)
+                                            .width(averageWidth)
+                                    )
+                                }
                             }
                         }
                     }

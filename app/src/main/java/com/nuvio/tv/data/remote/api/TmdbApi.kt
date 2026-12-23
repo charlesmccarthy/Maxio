@@ -56,6 +56,23 @@ interface TmdbApi {
         @Query("language") language: String? = null
     ): Response<TmdbDetailsResponse>
 
+    // Details plus keywords and stills in one request, for the details page extras.
+    @GET("movie/{movie_id}")
+    suspend fun getMovieExtras(
+        @Path("movie_id") movieId: Int,
+        @Query("api_key") apiKey: String,
+        @Query("append_to_response") appendToResponse: String = "keywords,images",
+        @Query("include_image_language") includeImageLanguage: String = "en,null"
+    ): Response<TmdbExtrasResponse>
+
+    @GET("tv/{tv_id}")
+    suspend fun getTvExtras(
+        @Path("tv_id") tvId: Int,
+        @Query("api_key") apiKey: String,
+        @Query("append_to_response") appendToResponse: String = "keywords,images",
+        @Query("include_image_language") includeImageLanguage: String = "en,null"
+    ): Response<TmdbExtrasResponse>
+
     @GET("movie/{movie_id}/reviews")
     suspend fun getMovieReviews(
         @Path("movie_id") movieId: Int,
@@ -218,7 +235,8 @@ interface TmdbApi {
         @Query("without_genres") withoutGenres: String? = null,
         @Query("with_original_language") withOriginalLanguage: String? = null,
         @Query("with_runtime.gte") withRuntimeGte: Int? = null,
-        @Query("with_runtime.lte") withRuntimeLte: Int? = null
+        @Query("with_runtime.lte") withRuntimeLte: Int? = null,
+        @Query("with_keywords") withKeywords: String? = null
     ): Response<TmdbDiscoverResponse>
 
     @GET("discover/tv")
@@ -235,7 +253,8 @@ interface TmdbApi {
         @Query("vote_average.gte") voteAverageGte: Double? = null,
         @Query("with_genres") withGenres: String? = null,
         @Query("without_genres") withoutGenres: String? = null,
-        @Query("with_original_language") withOriginalLanguage: String? = null
+        @Query("with_original_language") withOriginalLanguage: String? = null,
+        @Query("with_keywords") withKeywords: String? = null
     ): Response<TmdbDiscoverResponse>
 
     @GET("trending/{media_type}/{time_window}")
@@ -326,6 +345,31 @@ data class TmdbDetailsResponse(
     @Json(name = "last_air_date") val lastAirDate: String? = null,
     @Json(name = "status") val status: String? = null,
     @Json(name = "belongs_to_collection") val belongsToCollection: TmdbCollectionSummary? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbExtrasResponse(
+    @Json(name = "id") val id: Int,
+    @Json(name = "budget") val budget: Long? = null,
+    @Json(name = "revenue") val revenue: Long? = null,
+    @Json(name = "original_language") val originalLanguage: String? = null,
+    @Json(name = "number_of_seasons") val numberOfSeasons: Int? = null,
+    @Json(name = "number_of_episodes") val numberOfEpisodes: Int? = null,
+    @Json(name = "keywords") val keywords: TmdbKeywordsBlock? = null,
+    @Json(name = "images") val images: TmdbImagesResponse? = null
+)
+
+// Movies list keywords under "keywords", shows under "results".
+@JsonClass(generateAdapter = true)
+data class TmdbKeywordsBlock(
+    @Json(name = "keywords") val keywords: List<TmdbKeyword>? = null,
+    @Json(name = "results") val results: List<TmdbKeyword>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbKeyword(
+    @Json(name = "id") val id: Int,
+    @Json(name = "name") val name: String? = null
 )
 
 @JsonClass(generateAdapter = true)

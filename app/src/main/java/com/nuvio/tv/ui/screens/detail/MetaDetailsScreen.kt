@@ -81,6 +81,7 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Rect
@@ -401,6 +402,7 @@ fun MetaDetailsScreen(
                     shouldShowCommentsSection = uiState.shouldShowCommentsSection,
                     commentsFromTrakt = uiState.commentsFromTrakt,
                     selectedComment = uiState.selectedComment,
+                    extras = uiState.extras,
                     onSeasonSelected = { viewModel.onEvent(MetaDetailsEvent.OnSeasonSelected(it)) },
                     onEpisodeClick = { video ->
                         onPlayClick(
@@ -656,6 +658,7 @@ private fun MetaDetailsContent(
     shouldShowCommentsSection: Boolean,
     commentsFromTrakt: Boolean,
     selectedComment: TraktCommentReview?,
+    extras: DetailExtrasUi,
     onSeasonSelected: (Int) -> Unit,
     onEpisodeClick: (Video) -> Unit,
     onEpisodeManualPlayClick: (Video) -> Unit,
@@ -1043,8 +1046,12 @@ private fun MetaDetailsContent(
         activePeopleTab == PeopleSectionTab.RATINGS -> ratingsContentFocusRequester
         else -> null
     }
+    // Rows between the cast section and the reviews use ordinary focus search; only when
+    // the reviews sit directly under the cast section is the way up pinned.
+    val hasExtraRowsAboveComments = extras.keywords.isNotEmpty() || extras.fromLibrary.isNotEmpty()
+    val hasRowsAboveMoreLikeThis = hasExtraRowsAboveComments || shouldShowCommentsSection
     val commentsUpFocusRequester = when {
-        hasMoreLikeThisSection -> moreLikeSectionFocusRequester
+        hasExtraRowsAboveComments -> null
         hasPeopleSection -> when (activePeopleTab) {
             PeopleSectionTab.CAST -> castSectionFocusRequester
             PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
@@ -1053,6 +1060,67 @@ private fun MetaDetailsContent(
         }
         isSeries -> seasonDownFocusRequester ?: heroPlayFocusRequester
         else -> heroPlayFocusRequester
+    }
+
+    val leadCredit = remember(directorWriterMembers) {
+        directorWriterMembers.firstOrNull { member ->
+            member.tmdbId != null &&
+                (member.character.equals("Director", ignoreCase = true) ||
+                    member.character.equals("Creator", ignoreCase = true))
+        }
+    }
+    val leadCreditLabel = leadCredit?.let { member ->
+        val format = if (member.character.equals("Creator", ignoreCase = true)) {
+            stringResource(R.string.hero_creator)
+        } else {
+            stringResource(R.string.hero_director)
+        }
+        format.format(member.name)
+    }
+
+    val factRuntimeLabel = stringResource(R.string.detail_fact_runtime)
+    val factReleasedLabel = stringResource(R.string.detail_fact_released)
+    val factStatusLabel = stringResource(R.string.detail_fact_status)
+    val factSeasonsLabel = stringResource(R.string.detail_fact_seasons)
+    val factEpisodesLabel = stringResource(R.string.detail_fact_episodes)
+    val factBudgetLabel = stringResource(R.string.detail_fact_budget)
+    val factBoxOfficeLabel = stringResource(R.string.detail_fact_box_office)
+    val factLanguageLabel = stringResource(R.string.detail_fact_language)
+    val factCountryLabel = stringResource(R.string.detail_fact_country)
+    val runtimeMinutes = meta.runtime?.trim()?.toIntOrNull()
+    val runtimeText = if (runtimeMinutes != null) {
+        stringResource(R.string.detail_fact_runtime_value, runtimeMinutes)
+    } else {
+        meta.runtime?.trim().orEmpty()
+    }
+    val detailFacts = remember(meta, extras, runtimeText, isTvShow) {
+        buildList {
+            if (runtimeText.isNotBlank()) add(factRuntimeLabel to runtimeText)
+            // A show's "released" field is often its latest episode, so shows use the year range.
+            val released = if (isTvShow) {
+                meta.releaseInfo?.takeIf { it.isNotBlank() }
+            } else {
+                meta.released?.take(10)?.takeIf { it.isNotBlank() } ?: meta.releaseInfo?.takeIf { it.isNotBlank() }
+            }
+            released?.let { add(factReleasedLabel to it) }
+            meta.status?.takeIf { it.isNotBlank() }?.let { add(factStatusLabel to it) }
+            extras.seasonCount?.let { add(factSeasonsLabel to it.toString()) }
+            extras.episodeCount?.let { add(factEpisodesLabel to it.toString()) }
+            extras.budget?.let { add(factBudgetLabel to formatMoneyShort(it)) }
+            extras.revenue?.let { add(factBoxOfficeLabel to formatMoneyShort(it)) }
+            (extras.originalLanguage?.let(::languageDisplayName) ?: meta.language?.takeIf { it.isNotBlank() })
+                ?.let { add(factLanguageLabel to it) }
+            meta.country?.takeIf { it.isNotBlank() }?.let { add(factCountryLabel to it) }
+        }
+    }
+    val companyChips = remember(meta.networks, meta.productionCompanies, isTvShow) {
+        val networks = meta.networks.map { DetailCompanyChip("network", it) }
+        val studios = meta.productionCompanies.map { DetailCompanyChip("company", it) }
+        if (isTvShow) networks + studios else studios + networks
+    }
+    val galleryBackdrops = remember(extras.backdropGallery, meta.backdropUrl) {
+        val current = meta.backdropUrl?.substringAfterLast('/')
+        extras.backdropGallery.filter { it.substringAfterLast('/') != current }
     }
 
     LaunchedEffect(availablePeopleTabs) {
@@ -1225,6 +1293,7 @@ private fun MetaDetailsContent(
             onTrailerEnded = onTrailerEnded,
             onBackgroundTrailerEnded = onBackgroundTrailerEnded,
             isScrolledPastHero = isScrolledPastHero,
+            gallery = galleryBackdrops,
             leftGradient = leftGradientBitmap,
             bottomGradient = bottomGradientBitmap,
             trailerInitialSeekMs = trailerInitialSeekMs,
@@ -1286,6 +1355,15 @@ private fun MetaDetailsContent(
                             onPlayButtonFocused()
                             initialHeroFocusRequested = true
                             clearPendingRestore()
+                        },
+                        whyLine = extras.insights?.why,
+                        leadCreditLabel = leadCreditLabel,
+                        onLeadCreditClick = {
+                            leadCredit?.tmdbId?.let { id ->
+                                // Without a restore target nothing has focus on the way back.
+                                markHeroRestore()
+                                onNavigateToCastDetail(id, leadCredit.name, true)
+                            }
                         }
                     )
                 }
@@ -1408,6 +1486,7 @@ private fun MetaDetailsContent(
                             PeopleSectionTab.COLLECTION -> {
                                 CollectionSection(
                                     items = collection,
+                                    watchedIds = extras.collectionWatchedIds,
                                     upFocusRequester = if (hasPeopleTabs) collectionTabFocusRequester else seasonDownFocusRequester,
                                     sectionFocusRequester = collectionSectionFocusRequester,
                                     restoreItemId = if (pendingRestoreType == RestoreTarget.COLLECTION) pendingRestoreCollectionItemId else null,
@@ -1443,6 +1522,82 @@ private fun MetaDetailsContent(
                 }
             }
 
+            if (extras.keywords.isNotEmpty()) {
+                item(key = "vibe_tags", contentType = "horizontal_row") {
+                    // Tag ids are stored negated so they can share the company restore slot.
+                    VibeTagsSection(
+                        tags = extras.keywords,
+                        restoreTagId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) {
+                            pendingRestoreCompanyId?.let { -it }
+                        } else {
+                            null
+                        },
+                        restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
+                        onRestoreFocusHandled = { clearPendingRestore() },
+                        onTagClick = { tag ->
+                            markCompanyRestore(-tag.id)
+                            onNavigateToTmdbEntityBrowse(
+                                "keyword",
+                                tag.id,
+                                tag.name.replaceFirstChar { it.uppercase() },
+                                meta.apiType
+                            )
+                        }
+                    )
+                }
+            }
+
+            if (extras.fromLibrary.isNotEmpty()) {
+                item(key = "from_library_row", contentType = "horizontal_row") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(R.string.detail_from_library_title),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = NuvioColors.TextPrimary,
+                            modifier = Modifier.padding(start = 48.dp, top = 20.dp)
+                        )
+                        if (extras.fromLibraryPeople.isNotEmpty()) {
+                            Text(
+                                text = stringResource(
+                                    R.string.detail_from_library_subtitle,
+                                    extras.fromLibraryPeople.joinToString(", ")
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NuvioColors.TextSecondary,
+                                modifier = Modifier.padding(start = 48.dp, top = 4.dp, bottom = 8.dp)
+                            )
+                        }
+                        MoreLikeThisSection(
+                            items = extras.fromLibrary,
+                            restoreItemId = if (pendingRestoreType == RestoreTarget.MORE_LIKE_THIS) pendingRestoreMoreLikeItemId else null,
+                            restoreFocusToken = if (pendingRestoreType == RestoreTarget.MORE_LIKE_THIS) restoreFocusToken else 0,
+                            onRestoreFocusHandled = {
+                                clearPendingRestore()
+                            },
+                            onItemClick = { item ->
+                                markMoreLikeThisRestore(item.id)
+                                onNavigateToDetail(item.id, item.apiType, null)
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (shouldShowCommentsSection) {
+                item(key = "trakt_comments", contentType = "horizontal_row") {
+                    CommentsSection(
+                        comments = comments,
+                        isLoading = isCommentsLoading,
+                        error = commentsError,
+                        fromTrakt = commentsFromTrakt,
+                        insights = extras.insights,
+                        upFocusRequester = commentsUpFocusRequester,
+                        onRetry = onRetryComments,
+                        onCommentClick = onCommentClick
+                    )
+                }
+            }
+
             if (hasMoreLikeThisSection) {
                 item(key = "more_like_this_row", contentType = "horizontal_row") {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1455,6 +1610,7 @@ private fun MetaDetailsContent(
                         MoreLikeThisSection(
                             items = moreLikeThis,
                             upFocusRequester = when {
+                                hasRowsAboveMoreLikeThis -> null
                                 hasPeopleSection -> when (activePeopleTab) {
                                     PeopleSectionTab.CAST -> castSectionFocusRequester
                                     PeopleSectionTab.COLLECTION -> collectionSectionFocusRequester
@@ -1479,91 +1635,21 @@ private fun MetaDetailsContent(
                 }
             }
 
-            if (shouldShowCommentsSection) {
-                item(key = "trakt_comments", contentType = "horizontal_row") {
-                    CommentsSection(
-                        comments = comments,
-                        isLoading = isCommentsLoading,
-                        error = commentsError,
-                        fromTrakt = commentsFromTrakt,
-                        upFocusRequester = commentsUpFocusRequester,
-                        onRetry = onRetryComments,
-                        onCommentClick = onCommentClick
+            if (detailFacts.isNotEmpty() || companyChips.isNotEmpty()) {
+                item(key = "facts", contentType = "facts") {
+                    DetailFactsSection(
+                        facts = detailFacts,
+                        companies = companyChips,
+                        restoreCompanyId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) pendingRestoreCompanyId else null,
+                        restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
+                        onRestoreFocusHandled = { clearPendingRestore() },
+                        onCompanyClick = { chip ->
+                            chip.company.tmdbId?.let { entityId ->
+                                markCompanyRestore(entityId)
+                                onNavigateToTmdbEntityBrowse(chip.kind, entityId, chip.company.name, meta.apiType)
+                            }
+                        }
                     )
-                }
-            }
-
-            if (isTvShow) {
-                if (meta.networks.isNotEmpty()) {
-                    item(key = "networks", contentType = "horizontal_row") {
-                        CompanyLogosSection(
-                            title = stringResource(R.string.detail_section_network),
-                            companies = meta.networks,
-                            restoreCompanyId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) pendingRestoreCompanyId else null,
-                            restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
-                            onRestoreFocusHandled = { clearPendingRestore() },
-                            onCompanyClick = { company ->
-                                company.tmdbId?.let { entityId ->
-                                    markCompanyRestore(entityId)
-                                    onNavigateToTmdbEntityBrowse("network", entityId, company.name, meta.apiType)
-                                }
-                            }
-                        )
-                    }
-                }
-
-                if (meta.productionCompanies.isNotEmpty()) {
-                    item(key = "production", contentType = "horizontal_row") {
-                        CompanyLogosSection(
-                            title = stringResource(R.string.detail_section_production),
-                            companies = meta.productionCompanies,
-                            restoreCompanyId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) pendingRestoreCompanyId else null,
-                            restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
-                            onRestoreFocusHandled = { clearPendingRestore() },
-                            onCompanyClick = { company ->
-                                company.tmdbId?.let { entityId ->
-                                    markCompanyRestore(entityId)
-                                    onNavigateToTmdbEntityBrowse("company", entityId, company.name, meta.apiType)
-                                }
-                            }
-                        )
-                    }
-                }
-            } else {
-                if (meta.productionCompanies.isNotEmpty()) {
-                    item(key = "production", contentType = "horizontal_row") {
-                        CompanyLogosSection(
-                            title = stringResource(R.string.detail_section_production),
-                            companies = meta.productionCompanies,
-                            restoreCompanyId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) pendingRestoreCompanyId else null,
-                            restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
-                            onRestoreFocusHandled = { clearPendingRestore() },
-                            onCompanyClick = { company ->
-                                company.tmdbId?.let { entityId ->
-                                    markCompanyRestore(entityId)
-                                    onNavigateToTmdbEntityBrowse("company", entityId, company.name, meta.apiType)
-                                }
-                            }
-                        )
-                    }
-                }
-
-                if (meta.networks.isNotEmpty()) {
-                    item(key = "networks", contentType = "horizontal_row") {
-                        CompanyLogosSection(
-                            title = stringResource(R.string.detail_section_network),
-                            companies = meta.networks,
-                            restoreCompanyId = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) pendingRestoreCompanyId else null,
-                            restoreFocusToken = if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) restoreFocusToken else 0,
-                            onRestoreFocusHandled = { clearPendingRestore() },
-                            onCompanyClick = { company ->
-                                company.tmdbId?.let { entityId ->
-                                    markCompanyRestore(entityId)
-                                    onNavigateToTmdbEntityBrowse("network", entityId, company.name, meta.apiType)
-                                }
-                            }
-                        )
-                    }
                 }
             }
         }
@@ -1639,6 +1725,10 @@ private fun PlayManualOverrideDialog(
     }
 }
 
+private const val BACKDROP_GALLERY_INTERVAL_MS = 9_000L
+// The dark fade from the left edge under the hero text; off so the artwork shows in full.
+private const val SHOW_BACKDROP_GRADIENT = false
+
 @Composable
 private fun BackdropLayer(
     backdropRequest: ImageRequest,
@@ -1653,6 +1743,7 @@ private fun BackdropLayer(
     onTrailerEnded: () -> Unit,
     onBackgroundTrailerEnded: () -> Unit = {},
     isScrolledPastHero: Boolean,
+    gallery: List<String> = emptyList(),
     leftGradient: ImageBitmap,
     bottomGradient: ImageBitmap,
     trailerInitialSeekMs: Long = 0L,
@@ -1671,14 +1762,37 @@ private fun BackdropLayer(
         animationSpec = tween(durationMillis = if (isScrolledPastHero) 300 else 800),
         label = "gradientFade"
     )
+    // With no trailer on screen the backdrop slowly cycles through the title's other stills.
+    val galleryContext = LocalContext.current
+    var galleryIndex by remember(gallery) { mutableIntStateOf(-1) }
+    val galleryCycling = gallery.isNotEmpty() && !isTrailerPlaying && !hasBackgroundTrailer && !isScrolledPastHero
+    LaunchedEffect(gallery, galleryCycling) {
+        if (!galleryCycling) return@LaunchedEffect
+        while (true) {
+            delay(BACKDROP_GALLERY_INTERVAL_MS)
+            val next = if (galleryIndex + 1 >= gallery.size) -1 else galleryIndex + 1
+            if (next >= 0) {
+                // Load the next still before switching so the fade never shows a blank frame.
+                galleryContext.imageLoader.execute(ImageRequest.Builder(galleryContext).data(gallery[next]).build())
+            }
+            galleryIndex = next
+        }
+    }
+    val backdropModel: Any = gallery.getOrNull(galleryIndex) ?: backdropRequest
     Box(modifier = Modifier.fillMaxSize()) {
-        AsyncImage(
-            model = backdropRequest,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            alpha = backdropAlphaState.value,
-            contentScale = ContentScale.Crop
-        )
+        Crossfade(
+            targetState = backdropModel,
+            animationSpec = tween(durationMillis = 1600),
+            label = "backdropGallery"
+        ) { model ->
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                alpha = backdropAlphaState.value,
+                contentScale = ContentScale.Crop
+            )
+        }
         // Background trailer — replaces backdrop image, completely separate from normal trailer
         if (hasBackgroundTrailer) {
             TrailerPlayer(
@@ -1687,6 +1801,7 @@ private fun BackdropLayer(
                 isPlaying = true,
                 onEnded = onBackgroundTrailerEnded,
                 muted = false,
+                focusable = false,
                 initialSeekMs = backgroundTrailerSeekMs,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1709,7 +1824,7 @@ private fun BackdropLayer(
                 .fillMaxSize()
                 .drawWithCache {
                     onDrawBehind {
-                        if (gradientAlphaState.value > 0f) {
+                        if (SHOW_BACKDROP_GRADIENT && gradientAlphaState.value > 0f) {
                             drawImage(
                                 leftGradient,
                                 dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()),
@@ -1760,6 +1875,7 @@ private fun PeopleSectionTabs(
                 focusRequester = item.focusRequester,
                 upFocusRequester = upFocusRequester,
                 downFocusRequester = if (item.tab == PeopleSectionTab.RATINGS) ratingsDownFocusRequester else null,
+                isLast = index == tabs.lastIndex,
                 onFocused = { onTabFocused(item.tab) }
             )
         }
@@ -1774,6 +1890,7 @@ private fun PeopleSectionTabButton(
     focusRequester: FocusRequester,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
+    isLast: Boolean = false,
     onFocused: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -1788,6 +1905,10 @@ private fun PeopleSectionTabButton(
                 }
                 if (downFocusRequester != null) {
                     down = downFocusRequester
+                }
+                // Without this, "right" on the last tab jumps up to the hero's buttons.
+                if (isLast) {
+                    right = FocusRequester.Cancel
                 }
             }
             .onFocusChanged { state ->

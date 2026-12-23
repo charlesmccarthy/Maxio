@@ -105,7 +105,10 @@ fun HeroContentSection(
     playButtonFocusRequester: FocusRequester? = null,
     restorePlayFocusToken: Int = 0,
     onHeroActionFocused: () -> Unit = {},
-    onPlayFocusRestored: () -> Unit = {}
+    onPlayFocusRestored: () -> Unit = {},
+    whyLine: String? = null,
+    leadCreditLabel: String? = null,
+    onLeadCreditClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isSeriesApi = remember(meta.apiType) {
@@ -303,12 +306,36 @@ fun HeroContentSection(
                                 onFocused = onHeroActionFocused
                             )
                         }
+
+                        if (!leadCreditLabel.isNullOrBlank()) {
+                            Button(
+                                onClick = onLeadCreditClick,
+                                modifier = Modifier
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) onHeroActionFocused()
+                                    }
+                                    .focusProperties { up = FocusRequester.Cancel },
+                                colors = ButtonDefaults.colors(
+                                    containerColor = NuvioColors.BackgroundCard,
+                                    focusedContainerColor = NuvioColors.Secondary,
+                                    contentColor = NuvioColors.TextPrimary,
+                                    focusedContentColor = NuvioColors.OnSecondary
+                                )
+                            ) {
+                                Text(
+                                    text = leadCreditLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Director/Writer line above description
-                    if (!creditLine.isNullOrBlank()) {
+                    // Director/Writer line above description (the pill replaces it)
+                    if (!creditLine.isNullOrBlank() && leadCreditLabel.isNullOrBlank()) {
                         Text(
                             text = creditLine,
                             style = MaterialTheme.typography.labelLarge,
@@ -332,6 +359,20 @@ fun HeroContentSection(
                             style = MaterialTheme.typography.bodyMedium,
                             color = NuvioColors.TextPrimary,
                             overflow = TextOverflow.Clip,
+                            modifier = Modifier
+                                .fillMaxWidth(0.6f)
+                                .padding(bottom = 12.dp)
+                        )
+                    }
+
+                    if (!whyLine.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(R.string.detail_why_for_you, whyLine),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                            color = NuvioTheme.extendedColors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth(0.6f)
                                 .padding(bottom = 12.dp)

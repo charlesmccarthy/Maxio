@@ -9,7 +9,24 @@ import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.model.LibraryListTab
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.MDBListRatings
+import com.nuvio.tv.core.tmdb.TmdbKeywordTag
+import com.nuvio.tv.data.repository.DetailInsights
 import com.nuvio.tv.ui.screens.stream.StreamPlaybackInfo
+
+/** Everything the details page shows beyond the core metadata; each part fills in on its own. */
+data class DetailExtrasUi(
+    val keywords: List<TmdbKeywordTag> = emptyList(),
+    val backdropGallery: List<String> = emptyList(),
+    val budget: Long? = null,
+    val revenue: Long? = null,
+    val originalLanguage: String? = null,
+    val seasonCount: Int? = null,
+    val episodeCount: Int? = null,
+    val fromLibrary: List<MetaPreview> = emptyList(),
+    val fromLibraryPeople: List<String> = emptyList(),
+    val collectionWatchedIds: Set<String> = emptySet(),
+    val insights: DetailInsights? = null
+)
 
 data class MetaDetailsUiState(
     val isLoading: Boolean = true,
@@ -64,6 +81,7 @@ data class MetaDetailsUiState(
     val shouldShowCommentsSection: Boolean = false,
     val commentsFromTrakt: Boolean = false,
     val selectedComment: TraktCommentReview? = null,
+    val extras: DetailExtrasUi = DetailExtrasUi(),
     val userMessage: String? = null,
     val userMessageIsError: Boolean = false
 )

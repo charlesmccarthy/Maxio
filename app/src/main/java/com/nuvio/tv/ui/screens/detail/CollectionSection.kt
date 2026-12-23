@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -29,6 +32,7 @@ import com.nuvio.tv.ui.theme.NuvioColors
 @Composable
 fun CollectionSection(
     items: List<MetaPreview>,
+    watchedIds: Set<String> = emptySet(),
     upFocusRequester: FocusRequester? = null,
     sectionFocusRequester: FocusRequester? = null,
     restoreItemId: String? = null,
@@ -69,6 +73,18 @@ fun CollectionSection(
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 8.dp)
     ) {
+        if (watchedIds.isNotEmpty()) {
+            Text(
+                text = androidx.compose.ui.res.stringResource(
+                    com.nuvio.tv.R.string.detail_collection_progress,
+                    items.count { it.id in watchedIds },
+                    items.size
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = NuvioColors.TextTertiary,
+                modifier = Modifier.padding(horizontal = 48.dp)
+            )
+        }
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -89,7 +105,11 @@ fun CollectionSection(
                     else -> remember(item.id) { itemFocusRequesters.getOrPut(item.id) { FocusRequester() } }
                 }
 
+                val isWatched = item.id in watchedIds
                 Column {
+                    androidx.compose.foundation.layout.Box(
+                        contentAlignment = androidx.compose.ui.Alignment.TopEnd
+                    ) {
                     GridContentCard(
                         item = item,
                         onClick = { onItemClick(item) },
@@ -105,6 +125,26 @@ fun CollectionSection(
                             }
                         }
                     )
+                        if (isWatched) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .size(22.dp)
+                                    .background(
+                                        androidx.compose.ui.graphics.Color(0xFF7CFF9B),
+                                        androidx.compose.foundation.shape.CircleShape
+                                    ),
+                                contentAlignment = androidx.compose.ui.Alignment.Center
+                            ) {
+                                androidx.tv.material3.Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = androidx.compose.ui.graphics.Color.Black,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
                     val year = item.releaseInfo
                     if (!year.isNullOrBlank()) {
                         Text(

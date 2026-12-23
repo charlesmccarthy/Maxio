@@ -3,6 +3,8 @@ package com.nuvio.tv.ui.screens.detail
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -105,18 +107,33 @@ fun MoreLikeThisSection(
                             }
                         }
                     )
-                    val year = item.releaseInfo
-                    if (!year.isNullOrBlank()) {
-                        Text(
-                            text = year,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NuvioColors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    val year = item.releaseInfo?.takeIf { it.isNotBlank() }
+                    val rating = item.imdbRating?.takeIf { it > 0f }
+                    if (year != null || rating != null) {
+                        Row(
                             modifier = Modifier
                                 .width(landscapeStyle.width)
-                                .padding(start = 2.dp, end = 2.dp, top = 2.dp)
-                        )
+                                .padding(start = 2.dp, end = 2.dp, top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (rating != null) {
+                                Text(
+                                    text = "★ " + String.format(java.util.Locale.US, "%.1f", rating),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFF4B740),
+                                    maxLines = 1
+                                )
+                            }
+                            if (year != null) {
+                                Text(
+                                    text = year,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NuvioColors.TextTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

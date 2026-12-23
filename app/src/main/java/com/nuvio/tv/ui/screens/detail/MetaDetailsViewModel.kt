@@ -15,6 +15,7 @@ import com.nuvio.tv.domain.repository.SubtitleRepository
 import com.nuvio.tv.ui.screens.stream.StreamPlaybackInfo
 import com.nuvio.tv.core.tmdb.TmdbMetadataService
 import com.nuvio.tv.core.tmdb.TmdbService
+import com.nuvio.tv.core.tmdb.titleYearKey
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.local.LikedMediaDataStore
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
@@ -66,6 +67,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import android.content.Context
 import com.nuvio.tv.R
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -73,6 +75,9 @@ import javax.inject.Inject
 
 private const val TAG = "MetaDetailsViewModel"
 private const val MAX_MERGED_REVIEWS = 14
+private const val MAX_SHARED_CREW = 2
+private const val MAX_SHARED_ACTORS = 4
+private const val MAX_FROM_LIBRARY = 20
 private const val MAX_PRESELECT_BYTES = 40L * 1024 * 1024 * 1024
 // How much of the opening to pre-buffer into the media cache for instant play.
 private const val PREBUFFER_BYTES = 12L * 1024 * 1024 // 12 MB
@@ -95,6 +100,8 @@ class MetaDetailsViewModel @Inject constructor(
     private val trailerSettingsDataStore: TrailerSettingsDataStore,
     private val traktAuthDataStore: TraktAuthDataStore,
     private val traktCommentsService: TraktCommentsService,
+    private val detailInsightsService: com.nuvio.tv.data.repository.DetailInsightsService,
+    private val movieGoatedRecsService: com.nuvio.tv.data.repository.MovieGoatedRecsService,
     private val traktSettingsDataStore: TraktSettingsDataStore,
     private val layoutPreferenceDataStore: LayoutPreferenceDataStore,
     private val playerSettingsDataStore: PlayerSettingsDataStore,
@@ -123,6 +130,9 @@ class MetaDetailsViewModel @Inject constructor(
     private var episodeRatingsJob: Job? = null
     private var nextToWatchJob: Job? = null
     private var commentsJob: Job? = null
+    private var extrasJob: Job? = null
+    private var fromLibraryJob: Job? = null
+    private var insightsJob: Job? = null
     private var streamPrefetchJob: Job? = null
     private var lastWarmedStreamUrl: String? = null
     private var subtitlePrefetchJob: Job? = null
@@ -627,8 +637,93 @@ class MetaDetailsViewModel @Inject constructor(
         // Start fetching trailer after meta is loaded
         fetchTrailerUrl()
 
+        loadExtrasAsync(meta)
+        loadFromLibraryAsync(meta)
+
         if (traktCommentsEnabled && supportsComments(meta)) {
             loadComments(meta)
+        } else {
+            loadInsightsAsync(meta, emptyList())
+        }
+    }
+
+    private fun updateExtras(transform: (DetailExtrasUi) -> DetailExtrasUi) {
+        _uiState.update { it.copy(extras = transform(it.extras)) }
+    }
+
+    /** Keyword tags, extra stills and facts from TMDB. */
+    private fun loadExtrasAsync(meta: Meta) {
+        extrasJob?.cancel()
+        extrasJob = viewModelScope.launch {
+            val tmdbContentType = resolveTmdbContentType(meta)
+            val tmdbId = tmdbService.ensureTmdbId(meta.id, tmdbContentType.toApiString())
+                ?: tmdbService.ensureTmdbId(itemId, itemType)
+                ?: return@launch
+            val extras = tmdbMetadataService.fetchDetailExtras(tmdbId, tmdbContentType) ?: return@launch
+            updateExtras {
+                it.copy(
+                    keywords = extras.keywords,
+                    backdropGallery = extras.backdrops,
+                    budget = extras.budget,
+                    revenue = extras.revenue,
+                    originalLanguage = extras.originalLanguage,
+                    seasonCount = extras.seasonCount,
+                    episodeCount = extras.episodeCount
+                )
+            }
+        }
+    }
+
+    /** Saved titles that share this title's director or lead actors. */
+    private fun loadFromLibraryAsync(meta: Meta) {
+        fromLibraryJob?.cancel()
+        fromLibraryJob = viewModelScope.launch {
+            val crewRoles = setOf("director", "creator")
+            val withIds = meta.castMembers.filter { it.tmdbId != null && it.name.isNotBlank() }
+            val leads = withIds.filter { it.character?.trim()?.lowercase() in crewRoles }.take(MAX_SHARED_CREW)
+            val actors = withIds
+                .filterNot { it.character?.trim()?.lowercase() in crewRoles + "writer" }
+                .take(MAX_SHARED_ACTORS)
+            val people = (leads + actors).distinctBy { it.tmdbId }
+            if (people.isEmpty()) return@launch
+
+            val library = withTimeoutOrNull(5_000L) { libraryRepository.libraryItems.first() }.orEmpty()
+            if (library.isEmpty()) return@launch
+
+            val creditKeys = coroutineScope {
+                people.map { person ->
+                    async { person to tmdbMetadataService.fetchPersonCreditKeys(person.tmdbId!!) }
+                }.map { it.await() }
+            }
+
+            val ownName = meta.name.trim()
+            val matches = library.mapNotNull { entry ->
+                if (entry.id == meta.id || entry.name.trim().equals(ownName, ignoreCase = true)) return@mapNotNull null
+                val year = entry.releaseInfo?.trim()?.take(4)?.toIntOrNull() ?: return@mapNotNull null
+                // A year either side covers festival and regional release dates.
+                val keys = (year - 1..year + 1).mapNotNull { titleYearKey(entry.name, it.toString()) }
+                val shared = creditKeys.filter { (_, credits) -> keys.any { it in credits } }.map { it.first.name }
+                if (shared.isEmpty()) null else entry to shared
+            }.sortedByDescending { it.second.size }
+
+            updateExtras { extras ->
+                extras.copy(
+                    fromLibrary = matches.take(MAX_FROM_LIBRARY).map { it.first.toMetaPreview() },
+                    fromLibraryPeople = people.map { it.name }
+                        .filter { name -> matches.any { name in it.second } }
+                        .take(3)
+                )
+            }
+        }
+    }
+
+    private fun loadInsightsAsync(meta: Meta, reviews: List<TraktCommentReview>) {
+        insightsJob?.cancel()
+        insightsJob = viewModelScope.launch {
+            val insights = detailInsightsService.getInsights(meta, reviews) ?: return@launch
+            if (_uiState.value.meta?.id == meta.id) {
+                updateExtras { it.copy(insights = insights) }
+            }
         }
     }
 
@@ -931,6 +1026,7 @@ class MetaDetailsViewModel @Inject constructor(
                         )
                     }
                 }
+                loadInsightsAsync(meta, comments)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1022,7 +1118,12 @@ class MetaDetailsViewModel @Inject constructor(
 
             val seedYear = Regex("""\b(19|20)\d{2}\b""")
                 .find(meta.releaseInfo.orEmpty())?.value?.toIntOrNull()
-            val rawRecommendations = runCatching {
+            // MovieGoated's engine first; TMDB's own recommendations when it has nothing.
+            val isTv = tmdbContentType == ContentType.SERIES || tmdbContentType == ContentType.TV
+            val ownRecommendations = tmdbId.toIntOrNull()
+                ?.let { movieGoatedRecsService.similarTo(it, isTv) }
+                .orEmpty()
+            val rawRecommendations = if (ownRecommendations.isNotEmpty()) ownRecommendations else runCatching {
                 tmdbMetadataService.fetchMoreLikeThis(
                     tmdbId = tmdbId,
                     contentType = tmdbContentType,
@@ -1082,6 +1183,19 @@ class MetaDetailsViewModel @Inject constructor(
 
             _uiState.update { state ->
                 state.copy(collection = filteredItems, collectionName = collectionName)
+            }
+
+            // Which parts of the collection have already been watched.
+            val watchedIds = withTimeoutOrNull(5_000L) {
+                watchProgressRepository.observeWatchedMovieIds().first()
+            }.orEmpty()
+            if (watchedIds.isNotEmpty()) {
+                val watchedInCollection = filteredItems.mapNotNull { item ->
+                    val tmdbId = item.id.removePrefix("tmdb:").toIntOrNull()
+                    val imdbId = tmdbId?.let { runCatching { tmdbService.tmdbToImdb(it, "movie") }.getOrNull() }
+                    item.id.takeIf { it in watchedIds || (imdbId != null && imdbId in watchedIds) }
+                }.toSet()
+                updateExtras { it.copy(collectionWatchedIds = watchedInCollection) }
             }
         }
     }

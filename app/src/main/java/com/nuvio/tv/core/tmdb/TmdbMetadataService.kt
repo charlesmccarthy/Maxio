@@ -46,6 +46,79 @@ class TmdbMetadataService @Inject constructor(
     private val entityBrowseCache = ConcurrentHashMap<String, TmdbEntityBrowseData>()
 
     private val reviewsCache = ConcurrentHashMap<String, List<TraktCommentReview>>()
+    private val extrasCache = ConcurrentHashMap<String, TmdbDetailExtras>()
+    private val personCreditKeysCache = ConcurrentHashMap<Int, Set<String>>()
+
+    /** Keywords, extra stills and a few facts (budget, box office) for the details page. */
+    suspend fun fetchDetailExtras(
+        tmdbId: String,
+        contentType: ContentType
+    ): TmdbDetailExtras? = withContext(Dispatchers.IO) {
+        val numericId = tmdbId.toIntOrNull() ?: return@withContext null
+        val isTv = contentType == ContentType.SERIES || contentType == ContentType.TV
+        val cacheKey = "${if (isTv) "tv" else "movie"}:$numericId"
+        extrasCache[cacheKey]?.let { return@withContext it }
+
+        try {
+            val body = (if (isTv) {
+                tmdbApi.getTvExtras(numericId, TMDB_API_KEY)
+            } else {
+                tmdbApi.getMovieExtras(numericId, TMDB_API_KEY)
+            }).body() ?: return@withContext null
+
+            val keywords = (body.keywords?.keywords.orEmpty() + body.keywords?.results.orEmpty())
+                .mapNotNull { keyword ->
+                    keyword.name?.trim()?.takeIf { it.isNotBlank() }?.let { TmdbKeywordTag(keyword.id, it) }
+                }
+                .distinctBy { it.id }
+                .take(MAX_KEYWORD_TAGS)
+            // Stills without a title on them come first; they sit behind the page text.
+            val backdrops = body.images?.backdrops.orEmpty()
+                .sortedBy { if (it.iso6391.isNullOrBlank()) 0 else 1 }
+                .mapNotNull { buildImageUrl(it.filePath, size = "w1280") }
+                .distinct()
+                .take(MAX_GALLERY_BACKDROPS)
+
+            val extras = TmdbDetailExtras(
+                keywords = keywords,
+                backdrops = backdrops,
+                budget = body.budget?.takeIf { it > 0 },
+                revenue = body.revenue?.takeIf { it > 0 },
+                originalLanguage = body.originalLanguage?.takeIf { it.isNotBlank() },
+                seasonCount = body.numberOfSeasons?.takeIf { it > 0 },
+                episodeCount = body.numberOfEpisodes?.takeIf { it > 0 }
+            )
+            extrasCache[cacheKey] = extras
+            extras
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch detail extras for $tmdbId: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Every title a person worked on, as "normalized title|year" keys, so their work can
+     * be matched against saved titles without an id lookup per title.
+     */
+    suspend fun fetchPersonCreditKeys(personId: Int): Set<String> = withContext(Dispatchers.IO) {
+        personCreditKeysCache[personId]?.let { return@withContext it }
+        try {
+            val body = tmdbApi.getPersonCombinedCredits(personId, TMDB_API_KEY).body()
+                ?: return@withContext emptySet()
+            val keys = HashSet<String>()
+            body.cast.orEmpty().forEach { credit ->
+                titleYearKey(credit.title ?: credit.name, credit.releaseDate ?: credit.firstAirDate)?.let(keys::add)
+            }
+            body.crew.orEmpty().forEach { credit ->
+                titleYearKey(credit.title ?: credit.name, credit.releaseDate ?: credit.firstAirDate)?.let(keys::add)
+            }
+            personCreditKeysCache[personId] = keys
+            keys
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch credits for person $personId: ${e.message}")
+            emptySet()
+        }
+    }
 
     /**
      * Fetches user reviews for a movie/series from TMDB and maps them onto the shared
@@ -840,6 +913,9 @@ class TmdbMetadataService @Inject constructor(
                         )
                     }
                 }
+
+                // Keywords have no header of their own; the tag's name is shown instead.
+                TmdbEntityKind.KEYWORD -> null
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch ${entityKind.routeValue} header for $entityId: ${e.message}")
@@ -892,7 +968,8 @@ class TmdbMetadataService @Inject constructor(
                         language = language,
                         page = page,
                         sortBy = movieSortBy(railType),
-                        withCompanies = entityId.toString(),
+                        withCompanies = if (entityKind == TmdbEntityKind.COMPANY) entityId.toString() else null,
+                        withKeywords = if (entityKind == TmdbEntityKind.KEYWORD) entityId.toString() else null,
                         releaseDateLte = if (railType == TmdbEntityRailType.RECENT) today else null,
                         voteCountGte = voteCountFloor
                     ).body()
@@ -906,6 +983,7 @@ class TmdbMetadataService @Inject constructor(
                         sortBy = tvSortBy(railType),
                         withCompanies = if (entityKind == TmdbEntityKind.COMPANY) entityId.toString() else null,
                         withNetworks = if (entityKind == TmdbEntityKind.NETWORK) entityId.toString() else null,
+                        withKeywords = if (entityKind == TmdbEntityKind.KEYWORD) entityId.toString() else null,
                         firstAirDateLte = if (railType == TmdbEntityRailType.RECENT) today else null,
                         voteCountGte = voteCountFloor
                     ).body()
@@ -1393,13 +1471,38 @@ data class TmdbEpisodeEnrichment(
     val rating: Double?
 )
 
+private const val MAX_KEYWORD_TAGS = 14
+private const val MAX_GALLERY_BACKDROPS = 8
+
+data class TmdbKeywordTag(val id: Int, val name: String)
+
+data class TmdbDetailExtras(
+    val keywords: List<TmdbKeywordTag> = emptyList(),
+    val backdrops: List<String> = emptyList(),
+    val budget: Long? = null,
+    val revenue: Long? = null,
+    val originalLanguage: String? = null,
+    val seasonCount: Int? = null,
+    val episodeCount: Int? = null
+)
+
+/** "heat|1995" for ("Heat", "1995-12-15"); null when either part is missing. */
+fun titleYearKey(title: String?, date: String?): String? {
+    val normalized = title?.lowercase(Locale.ROOT)?.filter { it.isLetterOrDigit() }?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val year = date?.trim()?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) } ?: return null
+    return "$normalized|$year"
+}
+
 enum class TmdbEntityKind(val routeValue: String) {
     COMPANY("company"),
-    NETWORK("network");
+    NETWORK("network"),
+    KEYWORD("keyword");
 
     companion object {
         fun fromRouteValue(value: String): TmdbEntityKind = when (value.trim().lowercase(Locale.US)) {
             "network" -> NETWORK
+            "keyword" -> KEYWORD
             else -> COMPANY
         }
     }

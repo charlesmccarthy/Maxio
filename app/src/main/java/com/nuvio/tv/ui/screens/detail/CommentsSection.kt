@@ -76,6 +76,7 @@ fun CommentsSection(
     isLoading: Boolean,
     error: String?,
     fromTrakt: Boolean = true,
+    insights: com.nuvio.tv.data.repository.DetailInsights? = null,
     upFocusRequester: FocusRequester? = null,
     onRetry: () -> Unit,
     onCommentClick: (TraktCommentReview) -> Unit,
@@ -128,6 +129,11 @@ fun CommentsSection(
             modifier = Modifier.padding(horizontal = 48.dp)
         )
         Spacer(modifier = Modifier.height(10.dp))
+
+        if (insights?.hasDigest == true && comments.isNotEmpty() && !isLoading) {
+            ReviewDigestCard(insights = insights)
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         when {
             isLoading -> {
@@ -220,6 +226,14 @@ fun CommentsSection(
     }
 }
 
+/** Green for a high score, amber for a middling one, red for a low one, blue when unrated. */
+internal fun reviewAccentColor(rating: Int?): Color = when {
+    rating == null -> Color(0xFF6C8CFF)
+    rating >= 8 -> Color(0xFF3DD68C)
+    rating >= 6 -> Color(0xFFF4B740)
+    else -> Color(0xFFF2665E)
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun CommentCard(
@@ -233,6 +247,13 @@ private fun CommentCard(
     } else {
         review.comment
     }
+    val accent = reviewAccentColor(review.rating)
+    val sourceLine = when {
+        review.source == null -> stringResource(R.string.detail_comments_likes, review.likes)
+        review.likes > 0 -> stringResource(R.string.detail_comments_source_likes, review.source, review.likes)
+        else -> review.source
+    }
+    val showChips = review.review || review.hasSpoilerContent
 
     Card(
         onClick = onClick,
@@ -240,10 +261,14 @@ private fun CommentCard(
             .width(360.dp)
             .height(230.dp),
         colors = CardDefaults.colors(
-            containerColor = NuvioColors.BackgroundCard,
-            focusedContainerColor = NuvioColors.BackgroundCard
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.Transparent
         ),
         border = CardDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                shape = shape
+            ),
             focusedBorder = Border(
                 border = BorderStroke(2.dp, NuvioColors.FocusRing),
                 shape = shape
@@ -252,56 +277,100 @@ private fun CommentCard(
         shape = CardDefaults.shape(shape),
         scale = CardDefaults.scale(focusedScale = 1.02f)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = review.authorDisplayName,
-                style = MaterialTheme.typography.titleMedium,
-                color = NuvioColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (review.review) {
-                    CommentChip(text = stringResource(R.string.detail_comments_badge_review))
-                }
-                if (review.hasSpoilerContent) {
-                    CommentChip(text = stringResource(R.string.detail_comments_badge_spoiler))
-                }
-                review.rating?.let { rating ->
-                    CommentChip(text = stringResource(R.string.detail_comments_badge_rating, rating))
-                }
-            }
-
-            Text(
-                text = bodyText,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
-                color = NuvioColors.TextSecondary,
-                maxLines = 5,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-
-            Text(
-                text = when {
-                    review.source == null -> stringResource(R.string.detail_comments_likes, review.likes)
-                    review.likes > 0 -> stringResource(
-                        R.string.detail_comments_source_likes,
-                        review.source,
-                        review.likes
+                .fillMaxSize()
+                .background(Color(0xEB14161C))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(accent.copy(alpha = 0.26f), Color.Transparent, Color.Transparent)
                     )
-                    else -> review.source
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = NuvioColors.TextTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                )
+        ) {
+            // Oversized quote mark as a watermark in the corner.
+            Text(
+                text = "\u201D",
+                style = TextStyle(fontSize = 96.sp, fontWeight = FontWeight.Bold),
+                color = accent.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 14.dp)
+                    .offset(y = (-10).dp)
             )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(accent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = review.authorDisplayName.trim().take(1).uppercase(),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF101114)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = review.authorDisplayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = NuvioColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = sourceLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NuvioColors.TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    review.rating?.let { rating ->
+                        Box(
+                            modifier = Modifier
+                                .background(accent, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "★ $rating",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color(0xFF101114),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (showChips) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (review.review) {
+                            CommentChip(text = stringResource(R.string.detail_comments_badge_review))
+                        }
+                        if (review.hasSpoilerContent) {
+                            CommentChip(text = stringResource(R.string.detail_comments_badge_spoiler))
+                        }
+                    }
+                }
+
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                    color = NuvioColors.TextPrimary.copy(alpha = 0.86f),
+                    maxLines = if (showChips) 5 else 6,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
