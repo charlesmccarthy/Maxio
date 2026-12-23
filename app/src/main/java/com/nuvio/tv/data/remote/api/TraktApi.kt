@@ -151,9 +151,11 @@ interface TraktApi {
         @Query("extended") extended: String? = null
     ): Response<List<TraktSeasonDto>>
 
+    // Comments and id search are public: a null authorization sends no header and the
+    // request goes out with the app's API key alone.
     @GET("movies/{id}/comments/{sort}")
     suspend fun getMovieComments(
-        @Header("Authorization") authorization: String,
+        @Header("Authorization") authorization: String?,
         @Path("id") id: String,
         @Path("sort") sort: String = "likes",
         @Query("page") page: Int = 1,
@@ -162,7 +164,7 @@ interface TraktApi {
 
     @GET("shows/{id}/comments/{sort}")
     suspend fun getShowComments(
-        @Header("Authorization") authorization: String,
+        @Header("Authorization") authorization: String?,
         @Path("id") id: String,
         @Path("sort") sort: String = "likes",
         @Query("page") page: Int = 1,
@@ -171,7 +173,7 @@ interface TraktApi {
 
     @GET("search/{id_type}/{id}")
     suspend fun searchById(
-        @Header("Authorization") authorization: String,
+        @Header("Authorization") authorization: String?,
         @Path("id_type") idType: String,
         @Path("id") id: String,
         @Query("type") type: String

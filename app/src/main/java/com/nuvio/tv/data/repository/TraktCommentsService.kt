@@ -16,6 +16,9 @@ private const val COMMENTS_SORT = "likes"
 private const val COMMENTS_LIMIT = 10
 private const val DISPLAY_LIMIT = 6
 private const val COMMENTS_CACHE_TTL_MS = 10 * 60_000L
+private const val PUBLIC_COMMENTS_LIMIT = 30
+private const val PUBLIC_DISPLAY_LIMIT = 10
+private const val PUBLIC_MIN_COMMENT_LENGTH = 80
 private val INLINE_SPOILER_REGEX = Regex(
     "\\[spoiler\\].*?\\[/spoiler\\]",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -101,10 +104,64 @@ class TraktCommentsService @Inject constructor(
         return selected
     }
 
+    /**
+     * Comments for a title without a Trakt account: only the app's API key is sent.
+     * Used next to TMDB reviews, so a failure here just means fewer reviews and is
+     * reported as an empty list.
+     */
+    suspend fun getPublicReviews(
+        meta: Meta,
+        fallbackItemId: String? = null,
+        fallbackItemType: String? = null
+    ): List<TraktCommentReview> {
+        return try {
+            val target = resolveCommentsTarget(meta, fallbackItemId, fallbackItemType, authorized = false)
+                ?: return emptyList()
+            val cacheKey = "public|${target.type.apiValue}|${target.pathId}"
+            cacheMutex.withLock {
+                val cached = cache[cacheKey]
+                if (cached != null && System.currentTimeMillis() - cached.updatedAtMs <= COMMENTS_CACHE_TTL_MS) {
+                    return cached.items
+                }
+            }
+
+            val response = when (target.type) {
+                TraktCommentsType.MOVIE -> traktApi.getMovieComments(
+                    authorization = null,
+                    id = target.pathId,
+                    sort = COMMENTS_SORT,
+                    page = 1,
+                    limit = PUBLIC_COMMENTS_LIMIT
+                )
+
+                TraktCommentsType.SHOW -> traktApi.getShowComments(
+                    authorization = null,
+                    id = target.pathId,
+                    sort = COMMENTS_SORT,
+                    page = 1,
+                    limit = PUBLIC_COMMENTS_LIMIT
+                )
+            }
+            if (!response.isSuccessful) return emptyList()
+
+            val selected = selectPublicCommentReviews(response.body().orEmpty())
+                .map { toReviewModel(it).copy(source = "Trakt") }
+            cacheMutex.withLock {
+                cache[cacheKey] = TimedCache(items = selected, updatedAtMs = System.currentTimeMillis())
+            }
+            selected
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            emptyList()
+        }
+    }
+
     private suspend fun resolveCommentsTarget(
         meta: Meta,
         fallbackItemId: String?,
-        fallbackItemType: String?
+        fallbackItemType: String?,
+        authorized: Boolean = true
     ): ResolvedCommentsTarget? {
         val type = resolveCommentsType(meta = meta, fallbackItemType = fallbackItemType) ?: return null
         val directPathId = resolveDirectPathId(meta = meta, fallbackItemId = fallbackItemId)
@@ -113,14 +170,23 @@ class TraktCommentsService @Inject constructor(
         }
 
         val tmdbId = resolveTmdbCandidate(meta = meta, fallbackItemId = fallbackItemId) ?: return null
-        val searchResponse = traktAuthService.executeAuthorizedRequest { authHeader ->
+        val searchResponse = if (authorized) {
+            traktAuthService.executeAuthorizedRequest { authHeader ->
+                traktApi.searchById(
+                    authorization = authHeader,
+                    idType = "tmdb",
+                    id = tmdbId.toString(),
+                    type = type.apiValue
+                )
+            } ?: throw IllegalStateException("Trakt TMDB search request failed")
+        } else {
             traktApi.searchById(
-                authorization = authHeader,
+                authorization = null,
                 idType = "tmdb",
                 id = tmdbId.toString(),
                 type = type.apiValue
             )
-        } ?: throw IllegalStateException("Trakt TMDB search request failed")
+        }
 
         if (!searchResponse.isSuccessful) {
             if (searchResponse.code() == 404) return null
@@ -180,6 +246,23 @@ internal fun selectBestCommentReviews(comments: List<TraktCommentDto>): List<Tra
     val filtered = comments.filter { !it.comment.isNullOrBlank() }
     val reviews = filtered.filter { it.review == true }
     return (if (reviews.isNotEmpty()) reviews else filtered).take(DISPLAY_LIMIT)
+}
+
+/**
+ * Picks comments worth reading from a likes-sorted page: one-liners are dropped unless
+ * that would leave nothing, and full reviews go ahead of plain comments.
+ */
+internal fun selectPublicCommentReviews(comments: List<TraktCommentDto>): List<TraktCommentDto> {
+    val filtered = comments.filter { !it.comment.isNullOrBlank() }
+    val substantial = filtered.filter {
+        it.review == true || it.comment.orEmpty().trim().length >= PUBLIC_MIN_COMMENT_LENGTH
+    }
+    return substantial.ifEmpty { filtered }
+        .sortedWith(
+            compareByDescending<TraktCommentDto> { it.likes ?: 0 }
+                .thenByDescending { it.review == true }
+        )
+        .take(PUBLIC_DISPLAY_LIMIT)
 }
 
 internal fun containsInlineSpoilers(comment: String?): Boolean {

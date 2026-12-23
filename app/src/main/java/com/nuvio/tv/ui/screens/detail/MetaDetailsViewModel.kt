@@ -72,6 +72,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
 private const val TAG = "MetaDetailsViewModel"
+private const val MAX_MERGED_REVIEWS = 14
 private const val MAX_PRESELECT_BYTES = 40L * 1024 * 1024 * 1024
 // How much of the opening to pre-buffer into the media cache for instant play.
 private const val PREBUFFER_BYTES = 12L * 1024 * 1024 // 12 MB
@@ -913,7 +914,7 @@ class MetaDetailsViewModel @Inject constructor(
                         forceRefresh = forceRefresh
                     )
                 } else {
-                    loadTmdbReviews(meta)
+                    loadMergedReviews(meta)
                 }
 
                 _uiState.update { state ->
@@ -924,7 +925,9 @@ class MetaDetailsViewModel @Inject constructor(
                             comments = comments,
                             isCommentsLoading = false,
                             commentsError = null,
-                            shouldShowCommentsSection = true
+                            // With no account connected, an empty section is hidden
+                            // rather than shown as "no reviews".
+                            shouldShowCommentsSection = commentsUseTrakt || comments.isNotEmpty()
                         )
                     }
                 }
@@ -946,6 +949,27 @@ class MetaDetailsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /** TMDB's long-form reviews first, then Trakt's public comments by likes. */
+    private suspend fun loadMergedReviews(meta: Meta): List<TraktCommentReview> = coroutineScope {
+        val tmdb = async {
+            try {
+                loadTmdbReviews(meta)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                emptyList()
+            }
+        }
+        val trakt = async {
+            traktCommentsService.getPublicReviews(
+                meta = meta,
+                fallbackItemId = itemId,
+                fallbackItemType = itemType
+            )
+        }
+        (tmdb.await() + trakt.await()).distinctBy { it.id }.take(MAX_MERGED_REVIEWS)
     }
 
     private suspend fun loadTmdbReviews(meta: Meta): List<TraktCommentReview> {

@@ -288,7 +288,15 @@ private fun CommentCard(
             )
 
             Text(
-                text = stringResource(R.string.detail_comments_likes, review.likes),
+                text = when {
+                    review.source == null -> stringResource(R.string.detail_comments_likes, review.likes)
+                    review.likes > 0 -> stringResource(
+                        R.string.detail_comments_source_likes,
+                        review.source,
+                        review.likes
+                    )
+                    else -> review.source
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = NuvioColors.TextTertiary,
                 maxLines = 1,

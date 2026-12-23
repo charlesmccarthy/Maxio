@@ -127,8 +127,9 @@
     <string name="detail_tab_more_like_this">More like this</string>
     <string name="detail_comments_title">Comments</string>
     <string name="detail_comments_subtitle">Reviews from Trakt</string>
-    <string name="detail_comments_subtitle_tmdb">Reviews from TMDB</string>
-    <string name="detail_comments_empty_tmdb">No TMDB reviews available yet.</string>
+    <string name="detail_comments_subtitle_tmdb">Reviews from TMDB and Trakt</string>
+    <string name="detail_comments_source_likes">%1$s · %2$d likes</string>
+    <string name="detail_comments_empty_tmdb">No reviews available yet.</string>
     <string name="detail_section_network">Network</string>
     <string name="detail_section_production">Production</string>
     <string name="detail_comments_empty">No Trakt reviews available yet.</string>

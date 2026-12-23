@@ -89,7 +89,8 @@ class TmdbMetadataService @Inject constructor(
                     likes = 0,
                     rating = rating,
                     createdAt = review.createdAt,
-                    updatedAt = review.updatedAt
+                    updatedAt = review.updatedAt,
+                    source = "TMDB"
                 )
             }
             reviewsCache[cacheKey] = mapped

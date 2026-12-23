@@ -14,7 +14,9 @@ data class TraktCommentReview(
     val likes: Int = 0,
     val rating: Int? = null,
     val createdAt: String? = null,
-    val updatedAt: String? = null
+    val updatedAt: String? = null,
+    // Set when reviews from several sites are shown together ("TMDB", "Trakt").
+    val source: String? = null
 ) {
     val hasSpoilerContent: Boolean
         get() = spoiler || containsInlineSpoilers
