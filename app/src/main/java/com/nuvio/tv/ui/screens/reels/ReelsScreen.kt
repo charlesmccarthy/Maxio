@@ -221,6 +221,11 @@ fun ReelsScreen(
                     onClick = viewModel::toggleShortlist
                 )
                 ReelButton(
+                    text = stringResource(R.string.reels_liked_it),
+                    enabled = item != null,
+                    onClick = viewModel::likeCurrent
+                )
+                ReelButton(
                     text = stringResource(R.string.reels_not_interested),
                     enabled = item != null,
                     onClick = viewModel::hideCurrent
@@ -246,7 +251,15 @@ fun ReelsScreen(
             }
 
             Text(
-                text = stringResource(R.string.reels_hint),
+                text = uiState.notice?.let { (kind, title) ->
+                    stringResource(
+                        when (kind) {
+                            ReelsNotice.LIKED -> R.string.reels_liked_notice
+                            ReelsNotice.SHORTLISTED -> R.string.reels_shortlisted_notice
+                        },
+                        title
+                    )
+                } ?: stringResource(R.string.reels_hint),
                 style = MaterialTheme.typography.labelMedium,
                 color = NuvioColors.TextTertiary
             )

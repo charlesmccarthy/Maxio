@@ -10,6 +10,7 @@ import com.nuvio.tv.data.repository.MovieGoatedRecsService
 import com.nuvio.tv.data.trailer.TrailerPlaybackSource
 import com.nuvio.tv.data.trailer.TrailerService
 import com.nuvio.tv.data.trailer.YouTubeRateLimitGate
+import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.repository.LibraryRepository
 import com.nuvio.tv.domain.repository.WatchProgressRepository
@@ -18,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +31,8 @@ import javax.inject.Inject
 
 enum class ReelsFeed { LIBRARY, FOR_YOU, SHORTLIST }
 
+enum class ReelsNotice { LIKED, SHORTLISTED }
+
 data class ReelsUiState(
     val feed: ReelsFeed = ReelsFeed.LIBRARY,
     val items: List<MetaPreview> = emptyList(),
@@ -37,7 +41,9 @@ data class ReelsUiState(
     /** The trailer for the current item; null while it is being found or when there is none. */
     val trailer: TrailerPlaybackSource? = null,
     val trailerResolved: Boolean = false,
-    val shortlistIds: Set<String> = emptySet()
+    val shortlistIds: Set<String> = emptySet(),
+    /** What was just done and to which title, shown briefly as confirmation. */
+    val notice: Pair<ReelsNotice, String>? = null
 ) {
     val current: MetaPreview? get() = items.getOrNull(index)
 }
@@ -62,7 +68,7 @@ class ReelsViewModel @Inject constructor(
         const val PREFETCH_AHEAD = 1
     }
 
-    private val _uiState = MutableStateFlow(ReelsUiState(shortlistIds = reelsStore.shortlist().map { it.id }.toSet()))
+    private val _uiState = MutableStateFlow(ReelsUiState())
     val uiState: StateFlow<ReelsUiState> = _uiState.asStateFlow()
 
     // Resolved trailers by item id; a present key with a null value means "has no trailer".
@@ -71,6 +77,12 @@ class ReelsViewModel @Inject constructor(
     private var trailerJob: Job? = null
 
     init {
+        // Kept live so a shortlist change made on another device shows up here.
+        viewModelScope.launch {
+            reelsStore.shortlistFlow.collect { saved ->
+                _uiState.update { it.copy(shortlistIds = saved.map { entry -> entry.id }.toSet()) }
+            }
+        }
         selectFeed(ReelsFeed.LIBRARY)
     }
 
@@ -79,6 +91,7 @@ class ReelsViewModel @Inject constructor(
         trailerJob?.cancel()
         _uiState.update { it.copy(feed = feed, items = emptyList(), index = 0, isLoading = true, trailer = null, trailerResolved = false) }
         loadJob = viewModelScope.launch {
+            runCatching { reelsStore.migrateLegacy() }
             val items = when (feed) {
                 ReelsFeed.LIBRARY -> loadLibraryFeed()
                 ReelsFeed.FOR_YOU -> loadForYouFeed()
@@ -105,7 +118,7 @@ class ReelsViewModel @Inject constructor(
     fun hideCurrent() {
         val state = _uiState.value
         val item = state.current ?: return
-        reelsStore.hide(hideKeys(item))
+        viewModelScope.launch { reelsStore.hide(hideKeys(item)) }
         val remaining = state.items.filterNot { it.id == item.id }
         _uiState.update {
             it.copy(
@@ -118,14 +131,75 @@ class ReelsViewModel @Inject constructor(
         resolveCurrent()
     }
 
-    fun toggleShortlist() {
+    /**
+     * "Seen it and liked it": adds the title to the liked list, which is what MovieGoated's
+     * recommendations are built from, and takes it out of Reels since it has been watched.
+     */
+    fun likeCurrent() {
         val state = _uiState.value
         val item = state.current ?: return
-        val saved = reelsStore.shortlist()
-        val updated = if (saved.any { it.id == item.id }) saved.filterNot { it.id == item.id } else saved + item
-        reelsStore.saveShortlist(updated)
-        _uiState.update { it.copy(shortlistIds = updated.map { entry -> entry.id }.toSet()) }
+        viewModelScope.launch {
+            val alreadyLiked = likedMediaDataStore.likedItems.first().any { it.id == item.id }
+            if (!alreadyLiked) likedMediaDataStore.toggle(item)
+            reelsStore.hide(hideKeys(item))
+            val current = _uiState.value
+            val remaining = current.items.filterNot { it.id == item.id }
+            _uiState.update {
+                it.copy(
+                    items = remaining,
+                    index = current.index.coerceAtMost((remaining.size - 1).coerceAtLeast(0)),
+                    trailer = null,
+                    trailerResolved = false
+                )
+            }
+            resolveCurrent()
+            showNotice(ReelsNotice.LIKED, item.name)
+        }
     }
+
+    /**
+     * Adds the title to the shortlist and, if it is not there yet, to the library. Pressing
+     * again takes it off the shortlist only; the library keeps it.
+     */
+    fun toggleShortlist() {
+        val item = _uiState.value.current ?: return
+        viewModelScope.launch {
+            val saved = reelsStore.shortlist()
+            val adding = saved.none { it.id == item.id }
+            reelsStore.saveShortlist(if (adding) saved + item else saved.filterNot { it.id == item.id })
+            if (adding) {
+                runCatching {
+                    if (!libraryRepository.isInLibrary(item.id, item.apiType).first()) {
+                        libraryRepository.toggleDefault(item.toLibraryEntryInput())
+                    }
+                }
+                showNotice(ReelsNotice.SHORTLISTED, item.name)
+            }
+        }
+    }
+
+    private suspend fun showNotice(kind: ReelsNotice, title: String) {
+        _uiState.update { it.copy(notice = kind to title) }
+        delay(3_000L)
+        _uiState.update { if (it.notice == kind to title) it.copy(notice = null) else it }
+    }
+
+    private fun MetaPreview.toLibraryEntryInput(): LibraryEntryInput = LibraryEntryInput(
+        itemId = id,
+        itemType = apiType,
+        title = name,
+        year = releaseInfo?.take(4)?.toIntOrNull(),
+        imdbId = imdbId ?: id.takeIf { it.startsWith("tt") },
+        tmdbId = id.removePrefix("tmdb:").toIntOrNull(),
+        poster = poster,
+        posterShape = posterShape,
+        background = background,
+        logo = logo,
+        description = description,
+        releaseInfo = releaseInfo,
+        imdbRating = imdbRating,
+        genres = genres
+    )
 
     private fun hideKeys(item: MetaPreview): List<String> =
         listOfNotNull(item.id, titleYearKey(item.name, item.releaseInfo))

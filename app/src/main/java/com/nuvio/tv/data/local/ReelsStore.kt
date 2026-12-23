@@ -1,43 +1,93 @@
 package com.nuvio.tv.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PosterShape
-import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * What the Reels screen remembers per profile on this device: titles marked "not
- * interested" and the shortlist built while browsing.
+ * What the Reels screen remembers per profile: titles marked "not interested" and the
+ * shortlist built while browsing. Stored as a profile settings feature so it follows the
+ * account to other devices (see ProfileSettingsSyncService.syncedFeatures).
  */
 @Singleton
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReelsStore @Inject constructor(
+    private val factory: ProfileDataStoreFactory,
     private val profileManager: ProfileManager,
     @ApplicationContext private val context: Context
 ) {
-    private companion object {
-        const val PREFS = "reels_store"
-        const val MAX_HIDDEN = 2000
-        const val MAX_SHORTLIST = 100
+    companion object {
+        const val FEATURE = "reels"
+        private const val MAX_HIDDEN = 2000
+        private const val MAX_SHORTLIST = 100
     }
 
-    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
-    private fun key(name: String) = "p${profileManager.activeProfileId.value}_$name"
+    private val hiddenKey = stringPreferencesKey("hidden_json")
+    private val shortlistKey = stringPreferencesKey("shortlist_json")
 
-    fun hiddenKeys(): Set<String> = prefs.getStringSet(key("hidden"), emptySet()).orEmpty().toSet()
+    private fun store() = factory.get(profileManager.activeProfileId.value, FEATURE)
 
-    fun hide(keys: Collection<String>) {
-        val updated = (hiddenKeys() + keys).toList().takeLast(MAX_HIDDEN).toSet()
-        prefs.edit().putStringSet(key("hidden"), updated).apply()
+    /** The shortlist, oldest first; emits again when another device changes it. */
+    val shortlistFlow: Flow<List<MetaPreview>> =
+        profileManager.activeProfileId.flatMapLatest { profileId ->
+            factory.get(profileId, FEATURE).data.map { prefs -> parseShortlist(prefs[shortlistKey]) }
+        }
+
+    /**
+     * v0.9.12 kept these in a device-only file. Moves anything found there into the synced
+     * store once, then empties the old file.
+     */
+    suspend fun migrateLegacy() {
+        val legacy = context.getSharedPreferences("reels_store", Context.MODE_PRIVATE)
+        val prefix = "p${profileManager.activeProfileId.value}_"
+        val oldShortlist = parseShortlist(legacy.getString(prefix + "shortlist", null))
+        val oldHidden = legacy.getStringSet(prefix + "hidden", emptySet()).orEmpty()
+        if (oldShortlist.isEmpty() && oldHidden.isEmpty()) return
+        if (oldShortlist.isNotEmpty()) {
+            val current = shortlist()
+            saveShortlist(current + oldShortlist.filterNot { old -> current.any { it.id == old.id } })
+        }
+        if (oldHidden.isNotEmpty()) hide(oldHidden)
+        legacy.edit().remove(prefix + "shortlist").remove(prefix + "hidden").apply()
     }
 
-    fun shortlist(): List<MetaPreview> {
-        val raw = prefs.getString(key("shortlist"), null) ?: return emptyList()
+    suspend fun hiddenKeys(): Set<String> = parseHidden(store().data.first()[hiddenKey])
+
+    suspend fun hide(keys: Collection<String>) {
+        store().edit { prefs ->
+            val updated = (parseHidden(prefs[hiddenKey]) + keys).toList().takeLast(MAX_HIDDEN)
+            prefs[hiddenKey] = JSONArray(updated).toString()
+        }
+    }
+
+    suspend fun shortlist(): List<MetaPreview> = parseShortlist(store().data.first()[shortlistKey])
+
+    private fun parseHidden(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.toCollection(LinkedHashSet())
+        } catch (error: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun parseShortlist(raw: String?): List<MetaPreview> {
+        if (raw.isNullOrBlank()) return emptyList()
         return try {
             val array = JSONArray(raw)
             buildList {
@@ -70,7 +120,7 @@ class ReelsStore @Inject constructor(
         }
     }
 
-    fun saveShortlist(items: List<MetaPreview>) {
+    suspend fun saveShortlist(items: List<MetaPreview>) {
         val array = JSONArray()
         items.takeLast(MAX_SHORTLIST).forEach { item ->
             array.put(
@@ -86,6 +136,6 @@ class ReelsStore @Inject constructor(
                     .put("genres", JSONArray(item.genres))
             )
         }
-        prefs.edit().putString(key("shortlist"), array.toString()).apply()
+        store().edit { prefs -> prefs[shortlistKey] = array.toString() }
     }
 }

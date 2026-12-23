@@ -83,7 +83,8 @@ class ProfileSettingsSyncService @Inject constructor(
         "debrid_settings",
         "track_preference",
         "liked_media",
-        "recent_searches"
+        "recent_searches",
+        "reels"
     )
 
     init {

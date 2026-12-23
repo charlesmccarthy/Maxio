@@ -1189,6 +1189,9 @@
     <string name="reels_shortlist_add">+ Shortlist</string>
     <string name="reels_shortlisted">✓ Shortlisted</string>
     <string name="reels_not_interested">Not interested</string>
+    <string name="reels_liked_it">Seen it, liked it</string>
+    <string name="reels_shortlisted_notice">Added %1$s to your shortlist and library.</string>
+    <string name="reels_liked_notice">Liked %1$s. Your recommendations will use it.</string>
     <string name="reels_feed_library">My library</string>
     <string name="reels_feed_for_you">For you</string>
     <string name="reels_feed_shortlist">Shortlist (%1$d)</string>
