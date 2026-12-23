@@ -241,6 +241,7 @@ fun PlaybackSettingsContent(
                     coroutineScope.launch { viewModel.setResolutionMatchingEnabled(enabled) }
                 },
                 onSetTrailerEnabled = { enabled -> coroutineScope.launch { viewModel.setTrailerEnabled(enabled) } },
+                onSetPreferYouTubePlayer = { prefer -> coroutineScope.launch { viewModel.setPreferYouTubePlayer(prefer) } },
                 onSetTrailerDelaySeconds = { seconds -> coroutineScope.launch { viewModel.setTrailerDelaySeconds(seconds) } },
                 onSetSkipSilence = { enabled -> coroutineScope.launch { viewModel.setSkipSilence(enabled) } },
                 onSetTunnelingEnabled = { enabled -> coroutineScope.launch { viewModel.setTunnelingEnabled(enabled) } },

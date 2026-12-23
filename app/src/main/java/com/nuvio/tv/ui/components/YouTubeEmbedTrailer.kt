@@ -1,0 +1,292 @@
+package com.nuvio.tv.ui.components
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.viewinterop.AndroidView
+
+/** Prefix of a trailer "link" that names a YouTube video to play in YouTube's own player. */
+const val YOUTUBE_EMBED_PREFIX = "ytembed:"
+
+fun youtubeEmbedVideoId(trailerUrl: String?): String? =
+    trailerUrl?.takeIf { it.startsWith(YOUTUBE_EMBED_PREFIX) }?.removePrefix(YOUTUBE_EMBED_PREFIX)?.takeIf { it.isNotBlank() }
+
+private const val TAG = "YouTubeEmbedTrailer"
+private const val YT_STATE_ENDED = 0
+private const val YT_STATE_PLAYING = 1
+// Shown as soon as the video plays. YouTube's title strip is visible for the first few
+// seconds; hiding it would mean holding the picture back for about 2.5 s.
+private const val REVEAL_DELAY_MS = 0L
+
+/**
+ * The one embedded YouTube player the app keeps. Opening and closing web views makes
+ * Android start a new browser process each time, which takes many seconds on TV hardware,
+ * so a single web view lives for the whole session and is moved to whichever screen is
+ * showing a trailer.
+ */
+private object YouTubeEmbedHost {
+    interface Listener {
+        fun onPlaying()
+        fun onEnded()
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var webView: WebView? = null
+    private var pageLoaded = false
+    private var owner: Any? = null
+    private var listener: Listener? = null
+    private var currentVideoId: String? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun play(
+        container: FrameLayout,
+        newOwner: Any,
+        videoId: String,
+        startSeconds: Int,
+        muted: Boolean,
+        newListener: Listener
+    ) {
+        val safeId = videoId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        owner = newOwner
+        listener = newListener
+        currentVideoId = safeId
+
+        val view = webView ?: WebView(container.context.applicationContext).apply {
+            setBackgroundColor(Color.BLACK)
+            // The page behind keeps the remote; this view must never take focus.
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webChromeClient = WebChromeClient()
+            webViewClient = WebViewClient()
+            addJavascriptInterface(Bridge, "MaxioTrailer")
+            webView = this
+        }
+
+        (view.parent as? ViewGroup)?.takeIf { it !== container }?.removeView(view)
+        if (view.parent == null) {
+            container.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        view.onResume()
+
+        if (!pageLoaded) {
+            pageLoaded = true
+            // The player needs a real https origin to identify the embedding app.
+            view.loadDataWithBaseURL(
+                "https://${container.context.packageName}",
+                embedHtml(safeId, muted, startSeconds),
+                "text/html",
+                "utf-8",
+                null
+            )
+        } else {
+            view.evaluateJavascript("loadTrailer('$safeId', $startSeconds, ${if (muted) 1 else 0});", null)
+        }
+    }
+
+    /** Stops the video and lets go of the player, if [oldOwner] still has it. */
+    fun release(oldOwner: Any) {
+        if (owner !== oldOwner) return
+        owner = null
+        listener = null
+        currentVideoId = null
+        webView?.let { view ->
+            view.evaluateJavascript("stopTrailer();", null)
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.onPause()
+        }
+    }
+
+    private object Bridge {
+        @JavascriptInterface
+        fun onState(state: Int, videoId: String?) {
+            mainHandler.post {
+                // A late event from the previous trailer must not affect the current one.
+                if (videoId != null && videoId != currentVideoId) return@post
+                when (state) {
+                    YT_STATE_PLAYING -> listener?.onPlaying()
+                    YT_STATE_ENDED -> listener?.onEnded()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onError(code: Int) {
+            // 101/150: the uploader does not allow playback outside YouTube.
+            Log.w(TAG, "Embedded player error $code for a trailer")
+        }
+    }
+}
+
+/**
+ * Plays a trailer in YouTube's official embedded player. Used when YouTube refuses to hand
+ * out a direct video link: its own player still works. It stays hidden until the video is
+ * really playing, never takes key focus, and reports the end of the video like the direct
+ * player does.
+ */
+@Composable
+fun YouTubeEmbedTrailer(
+    videoId: String,
+    isPlaying: Boolean,
+    onEnded: () -> Unit,
+    onFirstFrameRendered: () -> Unit,
+    muted: Boolean,
+    startSeconds: Int,
+    zoom: Float,
+    modifier: Modifier,
+    enter: EnterTransition,
+    exit: ExitTransition
+) {
+    val currentOnEnded by rememberUpdatedState(onEnded)
+    val currentOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
+    var revealed by remember { mutableStateOf(false) }
+    val alpha by animateFloatAsState(
+        targetValue = if (isPlaying && revealed) 1f else 0f,
+        animationSpec = tween(durationMillis = 400),
+        label = "youtubeEmbedAlpha"
+    )
+
+    AnimatedVisibility(visible = isPlaying, enter = enter, exit = exit) {
+        val owner = remember { Any() }
+        val mainHandler = remember { Handler(Looper.getMainLooper()) }
+        var container by remember { mutableStateOf<FrameLayout?>(null) }
+
+        LaunchedEffect(videoId, container) {
+            val target = container ?: return@LaunchedEffect
+            mainHandler.removeCallbacksAndMessages(null)
+            // Hide whatever was showing until the new trailer is actually playing.
+            revealed = false
+            YouTubeEmbedHost.play(
+                container = target,
+                newOwner = owner,
+                videoId = videoId,
+                startSeconds = startSeconds,
+                muted = muted,
+                newListener = object : YouTubeEmbedHost.Listener {
+                    override fun onPlaying() {
+                        if (!revealed) {
+                            mainHandler.postDelayed({
+                                revealed = true
+                                currentOnFirstFrame()
+                            }, REVEAL_DELAY_MS)
+                        }
+                    }
+
+                    override fun onEnded() = currentOnEnded()
+                }
+            )
+        }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                mainHandler.removeCallbacksAndMessages(null)
+                YouTubeEmbedHost.release(owner)
+            }
+        }
+
+        AndroidView(
+            factory = { context -> FrameLayout(context).also { container = it } },
+            modifier = modifier
+                .clipToBounds()
+                .graphicsLayer {
+                    this.alpha = alpha
+                    scaleX = zoom
+                    scaleY = zoom
+                }
+        )
+    }
+}
+
+private fun embedHtml(videoId: String, muted: Boolean, startSeconds: Int): String {
+    val mute = if (muted) 1 else 0
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#p{width:100%;height:100%}</style>
+        </head>
+        <body>
+        <div id="p"></div>
+        <script src="https://www.youtube.com/iframe_api"></script>
+        <script>
+        var player = null, ready = false, pending = null;
+        function currentId() {
+          try { return player.getVideoData().video_id; } catch (err) { return null; }
+        }
+        function loadTrailer(id, start, mute) {
+          if (!ready) { pending = [id, start, mute]; return; }
+          if (mute) { player.mute(); } else { player.unMute(); }
+          player.loadVideoById({ videoId: id, startSeconds: start });
+        }
+        function stopTrailer() {
+          pending = null;
+          try { player.stopVideo(); } catch (err) {}
+        }
+        function onYouTubeIframeAPIReady() {
+          player = new YT.Player('p', {
+            width: '100%', height: '100%', videoId: '$videoId',
+            playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3,
+                          modestbranding: 1, playsinline: 1, rel: 0, start: $startSeconds, mute: $mute },
+            events: {
+              onReady: function(e) {
+                if ($mute) { e.target.mute(); }
+                // Captions are not wanted over a background trailer.
+                try { e.target.unloadModule('captions'); e.target.unloadModule('cc'); } catch (err) {}
+                ready = true;
+                if (pending) { var p = pending; pending = null; loadTrailer(p[0], p[1], p[2]); }
+                else { e.target.playVideo(); }
+              },
+              onStateChange: function(e) {
+                // Captions come back with every new video, so they are switched off each
+                // time one starts playing.
+                if (e.data === 1) {
+                  try { player.unloadModule('captions'); player.unloadModule('cc'); } catch (err) {}
+                  try { player.setOption('captions', 'track', {}); } catch (err) {}
+                }
+                MaxioTrailer.onState(e.data, currentId());
+              },
+              onError: function(e) { MaxioTrailer.onError(e.data); }
+            }
+          });
+        }
+        </script>
+        </body>
+        </html>
+    """.trimIndent()
+}

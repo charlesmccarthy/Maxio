@@ -13,6 +13,7 @@ import com.nuvio.tv.data.trailer.YouTubeRateLimitGate
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.repository.LibraryRepository
+import com.nuvio.tv.ui.components.YOUTUBE_EMBED_PREFIX
 import com.nuvio.tv.domain.repository.WatchProgressRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -289,7 +290,10 @@ class ReelsViewModel @Inject constructor(
             )
         }.getOrNull()
         // A miss while YouTube is refusing requests is not "no trailer"; ask again later.
-        if (source != null || !YouTubeRateLimitGate.isPaused()) {
+        // An embedded-player result is not remembered either, so turning "Prefer YouTube
+        // player" off, or YouTube relenting, takes effect on the next visit to the title.
+        val isEmbed = source?.videoUrl?.startsWith(YOUTUBE_EMBED_PREFIX) == true
+        if (!isEmbed && (source != null || !YouTubeRateLimitGate.isPaused())) {
             trailers[item.id] = source
         }
         return source

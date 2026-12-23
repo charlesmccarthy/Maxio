@@ -62,6 +62,24 @@ fun TrailerPlayer(
     enter: EnterTransition = fadeIn(animationSpec = tween(800)),
     exit: ExitTransition = fadeOut(animationSpec = tween(500))
 ) {
+    // YouTube refused a direct link for this trailer: play it in YouTube's own player.
+    val embedVideoId = youtubeEmbedVideoId(trailerUrl)
+    if (embedVideoId != null) {
+        YouTubeEmbedTrailer(
+            videoId = embedVideoId,
+            isPlaying = isPlaying,
+            onEnded = onEnded,
+            onFirstFrameRendered = onFirstFrameRendered,
+            muted = muted,
+            startSeconds = (initialSeekMs / 1000L).toInt(),
+            zoom = if (cropToFill) overscanZoom.coerceAtLeast(1f) else 1f,
+            modifier = modifier,
+            enter = enter,
+            exit = exit
+        )
+        return
+    }
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activityLifecycleOwner = remember(context) { context as? androidx.lifecycle.LifecycleOwner ?: lifecycleOwner }

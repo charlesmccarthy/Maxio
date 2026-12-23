@@ -24,18 +24,24 @@ class TrailerSettingsDataStore @Inject constructor(
 
     private val enabledKey = booleanPreferencesKey("trailer_enabled")
     private val delaySecondsKey = intPreferencesKey("trailer_delay_seconds")
+    private val preferYouTubePlayerKey = booleanPreferencesKey("trailer_prefer_youtube_player")
 
     val settings: Flow<TrailerSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             TrailerSettings(
                 enabled = prefs[enabledKey] ?: true,
-                delaySeconds = prefs[delaySecondsKey] ?: 7
+                delaySeconds = prefs[delaySecondsKey] ?: 7,
+                preferYouTubePlayer = prefs[preferYouTubePlayerKey] ?: false
             )
         }
     }
 
     suspend fun setEnabled(enabled: Boolean) {
         store().edit { it[enabledKey] = enabled }
+    }
+
+    suspend fun setPreferYouTubePlayer(prefer: Boolean) {
+        store().edit { it[preferYouTubePlayerKey] = prefer }
     }
 
     suspend fun setDelaySeconds(seconds: Int) {
@@ -45,5 +51,7 @@ class TrailerSettingsDataStore @Inject constructor(
 
 data class TrailerSettings(
     val enabled: Boolean = true,
-    val delaySeconds: Int = 7
+    val delaySeconds: Int = 7,
+    /** Always play trailers in YouTube's embedded player instead of only as a fallback. */
+    val preferYouTubePlayer: Boolean = false
 )

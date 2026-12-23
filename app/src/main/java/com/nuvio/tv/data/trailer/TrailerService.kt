@@ -8,6 +8,7 @@ import com.nuvio.tv.data.remote.api.TmdbVideoResult
 import com.nuvio.tv.data.remote.api.TrailerApi
 import java.net.URI
 import java.time.Instant
+import com.nuvio.tv.ui.components.YOUTUBE_EMBED_PREFIX
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import javax.inject.Inject
@@ -29,6 +30,7 @@ class TrailerService @Inject constructor(
     private val tmdbApi: TmdbApi,
     private val inAppYouTubeExtractor: InAppYouTubeExtractor,
     private val trailerLinkCache: TrailerLinkCache,
+    private val trailerSettingsDataStore: com.nuvio.tv.data.local.TrailerSettingsDataStore,
     private val tmdbSettingsDataStore: TmdbSettingsDataStore,
     private val tmdbService: TmdbService
 ) {
@@ -55,7 +57,7 @@ class TrailerService @Inject constructor(
             val hit = cached !== NEGATIVE_CACHE
             // YouTube's links stop working after a few hours; an app left open for days
             // must look the trailer up again rather than hand out a dead link.
-            if (hit && trailerLinkCache.isExpired(cached)) {
+            if (hit && (trailerLinkCache.isExpired(cached) || preferYouTubePlayer())) {
                 cache.remove(cacheKey)
             } else {
                 Log.d(TAG, "Cache hit for $cacheKey: $hit")
@@ -74,7 +76,11 @@ class TrailerService @Inject constructor(
                 year = year
             )
             if (tmdbSource != null) {
-                cache[cacheKey] = tmdbSource
+                // An embedded-player fallback is not remembered: the direct route is tried
+                // again next time, in case YouTube has stopped refusing.
+                if (!tmdbSource.videoUrl.startsWith(YOUTUBE_EMBED_PREFIX)) {
+                    cache[cacheKey] = tmdbSource
+                }
                 return@withContext tmdbSource
             }
             Log.w(TAG, "TMDB path exhausted; no YouTube trailer key resolved for backend /trailer fallback")
@@ -134,7 +140,6 @@ class TrailerService @Inject constructor(
         Log.d(TAG, "TMDB candidate count: ${candidates.size}")
 
         for (candidate in candidates.take(MAX_TMDB_CANDIDATES)) {
-            if (YouTubeRateLimitGate.isPaused()) break
             val key = candidate.key?.trim().orEmpty()
             if (key.isBlank()) continue
             Log.d(
@@ -173,7 +178,7 @@ class TrailerService @Inject constructor(
         try {
             val youtubeKey = extractYouTubeVideoId(youtubeUrl)
             if (!youtubeKey.isNullOrBlank()) {
-                youtubeSourceCache[youtubeKey]?.let { cached ->
+                youtubeSourceCache[youtubeKey]?.takeUnless { preferYouTubePlayer() }?.let { cached ->
                     Log.d(TAG, "YouTube session cache hit for key=${obfuscateYoutubeKey(youtubeKey)}")
                     return@withContext cached
                 }
@@ -184,9 +189,11 @@ class TrailerService @Inject constructor(
             val extractionLock = youtubeKey?.let { extractionLocks.getOrPut(it) { Mutex() } }
             extractionLock?.lock()
             val localSource = try {
-                youtubeKey?.let { youtubeSourceCache[it] }?.let { cached -> return@withContext cached }
+                if (!preferYouTubePlayer()) {
+                    youtubeKey?.let { youtubeSourceCache[it] }?.let { cached -> return@withContext cached }
+                }
                 Log.d(TAG, "Attempting in-app YouTube extraction for ${summarizeUrl(youtubeUrl)}")
-                inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl)?.also { source ->
+                (if (preferYouTubePlayer()) null else inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl))?.also { source ->
                     if (!youtubeKey.isNullOrBlank()) youtubeSourceCache[youtubeKey] = source
                 }
             } finally {
@@ -204,8 +211,12 @@ class TrailerService @Inject constructor(
                 return@withContext localSource
             }
 
-            // While YouTube is refusing this device there is nothing more to try right now.
-            if (YouTubeRateLimitGate.isPaused()) return@withContext null
+            // YouTube would not hand out a direct link (or lookups are paused after it kept
+            // refusing). Its own embedded player still plays the video, so fall back to that.
+            if (!youtubeKey.isNullOrBlank()) {
+                Log.d(TAG, "Using YouTube's embedded player for key=${obfuscateYoutubeKey(youtubeKey)}")
+                return@withContext TrailerPlaybackSource(videoUrl = YOUTUBE_EMBED_PREFIX + youtubeKey)
+            }
 
             // Fallback to remote trailer resolver if in-app extraction fails.
             Log.w(TAG, "In-app extraction failed, falling back to backend resolver for ${summarizeUrl(youtubeUrl)}")
@@ -302,6 +313,10 @@ class TrailerService @Inject constructor(
             emptyList()
         }
     }
+
+    /** The "Prefer YouTube player" setting: skip direct links and always use the embed. */
+    private suspend fun preferYouTubePlayer(): Boolean =
+        runCatching { trailerSettingsDataStore.settings.first().preferYouTubePlayer }.getOrDefault(false)
 
     private suspend fun getPreferredTmdbTrailerLanguage(): String {
         val rawLanguage = runCatching { tmdbSettingsDataStore.settings.first().language }.getOrNull()

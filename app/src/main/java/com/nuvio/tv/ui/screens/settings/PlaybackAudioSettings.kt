@@ -64,6 +64,7 @@ internal fun LazyListScope.trailerAndAudioSettingsItems(
     onShowSecondaryAudioLanguageDialog: () -> Unit,
     onShowDecoderPriorityDialog: () -> Unit,
     onSetTrailerEnabled: (Boolean) -> Unit,
+    onSetPreferYouTubePlayer: (Boolean) -> Unit = {},
     onSetTrailerDelaySeconds: (Int) -> Unit,
     onSetSkipSilence: (Boolean) -> Unit,
     onSetTunnelingEnabled: (Boolean) -> Unit,
@@ -107,6 +108,18 @@ internal fun LazyListScope.trailerAndAudioSettingsItems(
                 enabled = enabled
             )
         }
+    }
+
+    item(key = "audio_trailer_prefer_youtube") {
+        ToggleSettingsItem(
+            icon = Icons.Default.PlayCircle,
+            title = stringResource(R.string.audio_prefer_youtube_player),
+            subtitle = stringResource(R.string.audio_prefer_youtube_player_sub),
+            isChecked = trailerSettings.preferYouTubePlayer,
+            onCheckedChange = onSetPreferYouTubePlayer,
+            onFocused = onItemFocused,
+            enabled = enabled
+        )
     }
 
     item(key = "audio_header") {
