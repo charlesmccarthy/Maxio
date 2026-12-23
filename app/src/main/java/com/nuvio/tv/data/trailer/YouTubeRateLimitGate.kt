@@ -19,7 +19,7 @@ object YouTubeRateLimitGate {
     @Volatile
     private var nextPauseMs = FIRST_PAUSE_MS
 
-    private const val BOT_CHECKS_BEFORE_PAUSE = 4
+    private const val BOT_CHECKS_BEFORE_PAUSE = 2
     private var botChecksInARow = 0
 
     fun isPaused(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < pausedUntilMs

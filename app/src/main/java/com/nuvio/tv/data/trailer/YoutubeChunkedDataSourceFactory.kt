@@ -9,6 +9,17 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 
+internal const val ANDROID_VR_USER_AGENT =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
+        "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+/**
+ * YouTube's video servers answer 403 unless a link is fetched with the user agent of the
+ * client that asked for it. The link names that client in its `c` parameter.
+ */
+internal fun youtubeUserAgentFor(url: String): String? =
+    if (url.contains("c=ANDROID_VR")) ANDROID_VR_USER_AGENT else null
+
 /**
  * A DataSource.Factory that wraps DefaultHttpDataSource and appends YouTube's
  * `&range=start-end` query parameter on each request. YouTube throttles (and
@@ -58,6 +69,9 @@ class YoutubeChunkedDataSourceFactory(
             val uri = dataSpec.uri
             val host = uri.host.orEmpty()
             isYouTubeStream = host.contains("googlevideo.com")
+            if (isYouTubeStream) {
+                youtubeUserAgentFor(uri.toString())?.let { upstream.setRequestProperty("User-Agent", it) }
+            }
 
             if (!isYouTubeStream) {
                 return upstream.open(dataSpec)

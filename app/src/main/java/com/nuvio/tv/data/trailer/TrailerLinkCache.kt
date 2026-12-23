@@ -30,7 +30,9 @@ class TrailerLinkCache @Inject constructor(
 
     operator fun get(videoId: String): TrailerPlaybackSource? {
         val entry = memory[videoId] ?: readFromDisk(videoId)?.also { memory[videoId] = it } ?: return null
-        if (System.currentTimeMillis() >= entry.expiresAtMs) {
+        // Links from the android_vr client can be formats a TV cannot decode; one crashed a
+        // Hisense set. That client is no longer used, and anything it left behind is dropped.
+        if (System.currentTimeMillis() >= entry.expiresAtMs || entry.source.videoUrl.contains("c=ANDROID_VR")) {
             memory.remove(videoId)
             prefs.edit().remove(videoId).apply()
             return null

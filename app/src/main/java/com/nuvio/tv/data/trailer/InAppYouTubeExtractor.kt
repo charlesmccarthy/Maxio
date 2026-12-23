@@ -29,6 +29,7 @@ import javax.inject.Singleton
 private const val TAG = "InAppYouTubeExtractor"
 private const val EXTRACTOR_TIMEOUT_MS = 30_000L
 private const val MIN_LOOKUP_GAP_MS = 700L
+private const val FRESH_IDENTITY_PERIOD_MS = 60L * 60L * 1000L
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
@@ -184,17 +185,34 @@ class InAppYouTubeExtractor @Inject constructor() {
     @Volatile
     private var lastLookupFinishedAtMs = 0L
 
+    @Volatile
+    private var lastBotCheckAtMs = 0L
+
+    @Volatile
+    private var freshIdentityUntilMs = 0L
+
     private suspend fun extractThrottled(youtubeUrl: String): TrailerPlaybackSource? {
         if (YouTubeRateLimitGate.isPaused()) return null
         Log.d(TAG, "Starting Kotlin extraction for ${summarizeUrl(youtubeUrl)}")
         // The first client normally has everything, so the others are only asked when it
         // comes up empty. Asking all of them every time tripled the requests sent to YouTube.
-        val source = extractWithClients(youtubeUrl, CLIENTS.take(1))
-            ?: if (CLIENTS.size > 1 && !YouTubeRateLimitGate.isPaused()) {
-                extractWithClients(youtubeUrl, CLIENTS.drop(1))
-            } else {
-                null
+        var botCheckMark = lastBotCheckAtMs
+        var source = extractWithClients(youtubeUrl, CLIENTS.take(1))
+        if (source == null && lastBotCheckAtMs != botCheckMark) {
+            // YouTube challenged the saved visitor identity. Every later request made with
+            // it is challenged too, so drop it and try this video once more with a new one.
+            Log.w(TAG, "Retrying ${summarizeUrl(youtubeUrl)} with a fresh visitor identity")
+            cachedWatchConfig = null
+            botCheckMark = lastBotCheckAtMs
+            source = extractWithClients(youtubeUrl, CLIENTS.take(1))
+            if (source == null && lastBotCheckAtMs != botCheckMark) {
+                cachedWatchConfig = null
+                YouTubeRateLimitGate.onBotCheck()
             }
+        }
+        if (source == null && CLIENTS.size > 1 && !YouTubeRateLimitGate.isPaused()) {
+            source = extractWithClients(youtubeUrl, CLIENTS.drop(1))
+        }
         if (source != null) YouTubeRateLimitGate.onSuccess()
 
         if (source == null) {
@@ -242,7 +260,10 @@ class InAppYouTubeExtractor @Inject constructor() {
         val videoId = extractVideoId(youtubeUrl) ?: return null
 
         val cached = cachedWatchConfig
-        val watchConfig = if (cached?.apiKey != null &&
+        // After a challenge, some devices have every reused identity challenged while a new
+        // one passes, so for a while each lookup gets its own.
+        val reuseIdentity = System.currentTimeMillis() >= freshIdentityUntilMs
+        val watchConfig = if (reuseIdentity && cached?.apiKey != null &&
             System.currentTimeMillis() - cachedWatchConfigAtMs < WATCH_CONFIG_TTL_MS
         ) {
             cached
@@ -291,9 +312,17 @@ class InAppYouTubeExtractor @Inject constructor() {
 
                 // The main client being told to prove it is not a bot is YouTube's soft refusal.
                 val refusal = playerResponse.mapValue("playabilityStatus")?.stringValue("reason").orEmpty()
+                Log.d(
+                    TAG,
+                    "Client ${client.key}: status=" +
+                        "${playerResponse.mapValue("playabilityStatus")?.stringValue("status")} " +
+                        "reason=${refusal.take(60)} " +
+                        "adaptive=${playerResponse.mapValue("streamingData")?.listMapValue("adaptiveFormats")?.size ?: 0}"
+                )
                 if (client.key == CLIENTS.first().key && refusal.contains("not a bot", ignoreCase = true)) {
                     Log.w(TAG, "Client ${client.key} was asked to confirm it is not a bot")
-                    YouTubeRateLimitGate.onBotCheck()
+                    lastBotCheckAtMs = System.nanoTime()
+                    freshIdentityUntilMs = System.currentTimeMillis() + FRESH_IDENTITY_PERIOD_MS
                 }
 
                 val streamingData = playerResponse.mapValue("streamingData") ?: return@clientAttempt
@@ -772,8 +801,9 @@ class InAppYouTubeExtractor @Inject constructor() {
             val request = Request.Builder()
                 .url(url)
                 .get()
-                .header("Range", "bytes=0-0")
                 .headers(buildHeaders(DEFAULT_HEADERS))
+                .header("Range", "bytes=0-0")
+                .apply { youtubeUserAgentFor(url)?.let { header("user-agent", it) } }
                 .build()
             probeClient.newCall(request).execute().use { val code = it.code; Log.d(TAG, "CDN probe code: ${Uri.parse(url).host} -> $code"); code in 200..399 }
         }.getOrDefault(false)
