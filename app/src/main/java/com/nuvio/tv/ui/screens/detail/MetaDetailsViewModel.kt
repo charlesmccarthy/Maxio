@@ -78,6 +78,7 @@ private const val MAX_MERGED_REVIEWS = 14
 private const val MAX_SHARED_CREW = 2
 private const val MAX_SHARED_ACTORS = 4
 private const val MAX_FROM_LIBRARY = 20
+private const val MAX_MORE_LIKE_THIS = 20
 private const val MAX_PRESELECT_BYTES = 40L * 1024 * 1024 * 1024
 // How much of the opening to pre-buffer into the media cache for instant play.
 private const val PREBUFFER_BYTES = 12L * 1024 * 1024 // 12 MB
@@ -101,7 +102,7 @@ class MetaDetailsViewModel @Inject constructor(
     private val traktAuthDataStore: TraktAuthDataStore,
     private val traktCommentsService: TraktCommentsService,
     private val detailInsightsService: com.nuvio.tv.data.repository.DetailInsightsService,
-    private val movieGoatedRecsService: com.nuvio.tv.data.repository.MovieGoatedRecsService,
+    private val similarTitlesService: com.nuvio.tv.data.repository.SimilarTitlesService,
     private val traktSettingsDataStore: TraktSettingsDataStore,
     private val layoutPreferenceDataStore: LayoutPreferenceDataStore,
     private val playerSettingsDataStore: PlayerSettingsDataStore,
@@ -1118,22 +1119,18 @@ class MetaDetailsViewModel @Inject constructor(
 
             val seedYear = Regex("""\b(19|20)\d{2}\b""")
                 .find(meta.releaseInfo.orEmpty())?.value?.toIntOrNull()
-            // MovieGoated's engine first; TMDB's own recommendations when it has nothing.
             val isTv = tmdbContentType == ContentType.SERIES || tmdbContentType == ContentType.TV
-            val ownRecommendations = tmdbId.toIntOrNull()
-                ?.let { movieGoatedRecsService.similarTo(it, isTv) }
-                .orEmpty()
-            val rawRecommendations = if (ownRecommendations.isNotEmpty()) ownRecommendations else runCatching {
-                tmdbMetadataService.fetchMoreLikeThis(
-                    tmdbId = tmdbId,
-                    contentType = tmdbContentType,
+            val rawRecommendations = tmdbId.toIntOrNull()?.let { numericId ->
+                similarTitlesService.similarTo(
+                    tmdbId = numericId,
+                    imdbId = meta.imdbId,
+                    isTv = isTv,
+                    genres = meta.genres,
                     language = settings.language,
-                    seedYear = seedYear
+                    seedYear = seedYear,
+                    maxItems = MAX_MORE_LIKE_THIS
                 )
-            }.getOrElse {
-                Log.w(TAG, "Failed to load More like this for ${meta.id}: ${it.message}")
-                emptyList()
-            }
+            }.orEmpty()
 
             val recommendations = if (hideUnreleasedContent) {
                 val today = LocalDate.now()

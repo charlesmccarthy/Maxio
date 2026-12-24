@@ -96,6 +96,41 @@ class TmdbMetadataService @Inject constructor(
         }
     }
 
+    /** Poster cards for a list of TMDB ids, in the order given; unknown ids are skipped. */
+    suspend fun fetchPreviewsByTmdbIds(tmdbIds: List<Int>, isTv: Boolean): List<MetaPreview> =
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                tmdbIds.distinct().map { id ->
+                    async {
+                        runCatching {
+                            val body = (if (isTv) {
+                                tmdbApi.getTvDetails(id, TMDB_API_KEY)
+                            } else {
+                                tmdbApi.getMovieDetails(id, TMDB_API_KEY)
+                            }).body() ?: return@runCatching null
+                            val title = (body.title ?: body.name)?.takeIf { it.isNotBlank() } ?: return@runCatching null
+                            val poster = buildImageUrl(body.posterPath, size = "w500") ?: return@runCatching null
+                            val landscape = buildImageUrl(body.backdropPath, size = "w1280") ?: poster
+                            MetaPreview(
+                                id = "tmdb:$id",
+                                type = if (isTv) ContentType.SERIES else ContentType.MOVIE,
+                                name = title,
+                                poster = poster,
+                                posterShape = PosterShape.POSTER,
+                                background = landscape,
+                                landscapePoster = landscape,
+                                logo = null,
+                                description = body.overview?.takeIf { it.isNotBlank() },
+                                releaseInfo = (body.releaseDate ?: body.firstAirDate)?.take(4)?.takeIf { it.isNotBlank() },
+                                imdbRating = body.voteAverage?.takeIf { it > 0 }?.toFloat(),
+                                genres = body.genres.orEmpty().mapNotNull { it.name }
+                            )
+                        }.getOrNull()
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+
     /**
      * Every title a person worked on, as "normalized title|year" keys, so their work can
      * be matched against saved titles without an id lookup per title.

@@ -171,6 +171,19 @@ interface TraktApi {
         @Query("limit") limit: Int = 10
     ): Response<List<TraktCommentDto>>
 
+    // Public: titles Trakt users also watched. [id] is a Trakt id, slug or IMDb id.
+    @GET("movies/{id}/related")
+    suspend fun getRelatedMovies(
+        @Path("id") id: String,
+        @Query("limit") limit: Int = 20
+    ): Response<List<com.nuvio.tv.data.remote.dto.trakt.TraktMovieDto>>
+
+    @GET("shows/{id}/related")
+    suspend fun getRelatedShows(
+        @Path("id") id: String,
+        @Query("limit") limit: Int = 20
+    ): Response<List<com.nuvio.tv.data.remote.dto.trakt.TraktShowDto>>
+
     @GET("search/{id_type}/{id}")
     suspend fun searchById(
         @Header("Authorization") authorization: String?,

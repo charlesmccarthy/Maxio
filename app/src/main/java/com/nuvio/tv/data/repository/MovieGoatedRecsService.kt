@@ -27,20 +27,34 @@ class MovieGoatedRecsService @Inject constructor(
         const val TAG = "MovieGoatedRecs"
         const val BASE_URL = "https://moviegoated.com/api/recs"
         const val IMAGE_BASE = "https://image.tmdb.org/t/p/"
+        const val OWN_ENGINE = "movielens"
     }
 
     private val cache = ConcurrentHashMap<String, List<MetaPreview>>()
+    // Seeds the server answered from the title-matching service, not its own data.
+    private val titleMatchedSeeds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /**
+     * Picks for one title, but only when they come from MovieGoated's own ratings data
+     * ("people who loved this also loved"). For titles that data does not know, the server
+     * asks a service that matches by title, which confuses titles sharing a name; those
+     * answers are refused here so the caller can use id-matched sources instead.
+     */
     suspend fun similarTo(tmdbId: Int, isTv: Boolean, maxItems: Int = 20): List<MetaPreview> =
-        recommendationsFor(listOf("${if (isTv) "t" else "m"}$tmdbId"), maxItems)
+        recommendationsFor(listOf("${if (isTv) "t" else "m"}$tmdbId"), maxItems, ownDataOnly = true)
 
     /**
      * Picks for up to six seeds at once; each seed is "m<tmdb id>" for a movie or
      * "t<tmdb id>" for a show. Titles that match several seeds rank first.
      */
-    suspend fun recommendationsFor(seedKeys: List<String>, maxItems: Int = 60): List<MetaPreview> =
+    suspend fun recommendationsFor(
+        seedKeys: List<String>,
+        maxItems: Int = 60,
+        ownDataOnly: Boolean = false
+    ): List<MetaPreview> =
         withContext(Dispatchers.IO) {
             val seed = seedKeys.take(6).joinToString(",")
+            if (ownDataOnly && seed in titleMatchedSeeds) return@withContext emptyList()
             if (seed.isBlank()) return@withContext emptyList()
             cache[seed]?.let { return@withContext it.take(maxItems) }
             try {
@@ -49,7 +63,12 @@ class MovieGoatedRecsService @Inject constructor(
                     if (!response.isSuccessful) return@withContext emptyList()
                     response.body?.string().orEmpty()
                 }
-                val results = JSONObject(body).optJSONArray("results") ?: return@withContext emptyList()
+                val json = JSONObject(body)
+                if (json.optString("engine") != OWN_ENGINE) {
+                    titleMatchedSeeds += seed
+                    if (ownDataOnly) return@withContext emptyList()
+                }
+                val results = json.optJSONArray("results") ?: return@withContext emptyList()
                 val items = buildList {
                     for (index in 0 until results.length()) {
                         val item = results.optJSONObject(index) ?: continue
@@ -71,7 +90,9 @@ class MovieGoatedRecsService @Inject constructor(
                                 description = item.optString("overview").takeIf { it.isNotBlank() },
                                 releaseInfo = item.optString("year").takeIf { it.isNotBlank() },
                                 imdbRating = item.optDouble("rating").takeIf { !it.isNaN() && it > 0 }?.toFloat(),
-                                genres = emptyList()
+                                genres = item.optJSONArray("genres")?.let { genres ->
+                                    (0 until genres.length()).map { genres.optString(it) }.filter { it.isNotBlank() }
+                                }.orEmpty()
                             )
                         )
                         if (size >= maxItems) break

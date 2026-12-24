@@ -6,7 +6,7 @@ import com.nuvio.tv.core.tmdb.TmdbService
 import com.nuvio.tv.core.tmdb.titleYearKey
 import com.nuvio.tv.data.local.LikedMediaDataStore
 import com.nuvio.tv.data.local.ReelsStore
-import com.nuvio.tv.data.repository.MovieGoatedRecsService
+import com.nuvio.tv.data.repository.SimilarTitlesService
 import com.nuvio.tv.data.trailer.TrailerPlaybackSource
 import com.nuvio.tv.data.trailer.TrailerService
 import com.nuvio.tv.data.trailer.YouTubeRateLimitGate
@@ -50,8 +50,8 @@ data class ReelsUiState(
 }
 
 /**
- * A feed of trailers to flick through: unwatched titles from the library, picks from
- * MovieGoated based on what the viewer liked, or the shortlist built along the way.
+ * A feed of trailers to flick through: unwatched titles from the library, titles similar
+ * to what the viewer liked, or the shortlist built along the way.
  */
 @HiltViewModel
 class ReelsViewModel @Inject constructor(
@@ -59,13 +59,14 @@ class ReelsViewModel @Inject constructor(
     private val watchProgressRepository: WatchProgressRepository,
     private val likedMediaDataStore: LikedMediaDataStore,
     private val tmdbService: TmdbService,
-    private val movieGoatedRecsService: MovieGoatedRecsService,
+    private val similarTitlesService: SimilarTitlesService,
     private val trailerService: TrailerService,
     private val reelsStore: ReelsStore
 ) : ViewModel() {
     private companion object {
-        const val SEEDS_PER_REQUEST = 4
-        const val SEED_REQUESTS = 3
+        const val TASTE_SEEDS = 12
+        const val PICKS_PER_SEED = 12
+        const val TRAKT_PICKS_PER_SEED = 8
         const val PREFETCH_AHEAD = 1
     }
 
@@ -225,38 +226,47 @@ class ReelsViewModel @Inject constructor(
         // With nothing liked yet, the best-rated saved titles stand in as the taste.
         val tastePool = liked.ifEmpty {
             library.sortedByDescending { it.imdbRating ?: 0f }.take(30).map { it.toMetaPreview() }
-        }.shuffled().take(SEEDS_PER_REQUEST * SEED_REQUESTS)
+        }.shuffled().take(TASTE_SEEDS)
 
-        val seedKeys = coroutineScope {
+        // Each liked title gets its own list of similar titles, matched by id.
+        val batches = coroutineScope {
             tastePool.map { item ->
                 async {
                     val isTv = item.apiType in listOf("series", "tv")
                     val tmdbId = item.id.removePrefix("tmdb:").toIntOrNull()
                         ?: runCatching { tmdbService.ensureTmdbId(item.id, item.apiType) }.getOrNull()?.toIntOrNull()
-                    tmdbId?.let { "${if (isTv) "t" else "m"}$it" }
+                        ?: return@async emptyList()
+                    runCatching {
+                        similarTitlesService.similarTo(
+                            tmdbId = tmdbId,
+                            imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
+                            isTv = isTv,
+                            genres = item.genres,
+                            maxItems = PICKS_PER_SEED,
+                            traktLimit = TRAKT_PICKS_PER_SEED
+                        )
+                    }.getOrDefault(emptyList())
                 }
-            }.awaitAll().filterNotNull()
-        }
-        if (seedKeys.isEmpty()) return emptyList()
-
-        val batches = coroutineScope {
-            seedKeys.chunked(SEEDS_PER_REQUEST).map { seeds ->
-                async { movieGoatedRecsService.recommendationsFor(seeds) }
             }.awaitAll()
         }
+        if (batches.all { it.isEmpty() }) return emptyList()
 
         val hidden = reelsStore.hiddenKeys()
         val known = (library.map { titleYearKey(it.name, it.releaseInfo) } +
             liked.map { titleYearKey(it.name, it.releaseInfo) }).filterNotNull().toSet()
 
-        // Round-robin across the batches so one set of seeds does not dominate the top.
-        val merged = ArrayList<MetaPreview>()
+        // Titles suggested by several liked titles come first; after that, round-robin
+        // across the lists so no single liked title dominates the top.
+        val timesSuggested = batches.flatMap { batch -> batch.map { it.id }.distinct() }
+            .groupingBy { it }.eachCount()
+        val roundRobin = ArrayList<MetaPreview>()
         val longest = batches.maxOfOrNull { it.size } ?: 0
         for (rank in 0 until longest) {
-            batches.forEach { batch -> batch.getOrNull(rank)?.let(merged::add) }
+            batches.forEach { batch -> batch.getOrNull(rank)?.let(roundRobin::add) }
         }
-        return merged
+        return roundRobin
             .distinctBy { it.id }
+            .sortedByDescending { timesSuggested[it.id] ?: 1 }
             .filterNot { titleYearKey(it.name, it.releaseInfo) in known }
             .filterNot { isHidden(it, hidden) }
     }
