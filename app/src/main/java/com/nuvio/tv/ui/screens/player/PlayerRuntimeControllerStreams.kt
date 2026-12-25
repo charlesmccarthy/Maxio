@@ -283,7 +283,7 @@ private fun PlayerRuntimeController.applySelectedStreamState(
     currentVideoSize = stream.behaviorHints?.videoSize
     currentAddonName = stream.addonName
     currentAddonLogo = stream.addonLogo
-    currentStreamDescription = stream.description
+    currentStreamDescription = stream.getDisplayDescription()
     currentVideoCodec = null
     currentVideoWidth = null
     currentVideoHeight = null
@@ -309,7 +309,10 @@ private fun PlayerRuntimeController.persistSelectedStreamForReuse(
             headers = headers,
             filename = currentFilename,
             videoHash = currentVideoHash,
-            videoSize = currentVideoSize
+            videoSize = currentVideoSize,
+            addonName = currentAddonName,
+            addonLogo = currentAddonLogo,
+            streamDescription = currentStreamDescription
         )
     }
 }

@@ -256,20 +256,36 @@ data class StreamInfoData(
     // File info
     val filename: String? = null,
     val fileSize: Long? = null,
+    val container: String? = null,
+    val durationMs: Long? = null,
+    /** Whole-file average, worked out from size and running time. */
+    val overallBitrate: Int? = null,
+    val currentBitrate: Int? = null,
     // Video
     val videoCodec: String? = null,
     val videoWidth: Int? = null,
     val videoHeight: Int? = null,
     val videoFrameRate: Float? = null,
     val videoBitrate: Int? = null,
+    val videoDynamicRange: String? = null,
+    val videoBitDepth: Int? = null,
+    val videoDecoder: String? = null,
+    val droppedFrames: Int? = null,
     // Audio
     val audioCodec: String? = null,
     val audioChannels: String? = null,
     val audioSampleRate: Int? = null,
     val audioLanguage: String? = null,
+    val audioBitrate: Int? = null,
+    val audioOutput: String? = null,
+    val audioDecoder: String? = null,
+    val audioTrackPosition: String? = null,
     // Subtitle
     val subtitleName: String? = null,
     val subtitleCodec: String? = null,
     val subtitleLanguage: String? = null,
-    val subtitleSource: String? = null
+    val subtitleSource: String? = null,
+    // Playback
+    val displayMode: String? = null,
+    val bufferedSeconds: Int? = null
 )

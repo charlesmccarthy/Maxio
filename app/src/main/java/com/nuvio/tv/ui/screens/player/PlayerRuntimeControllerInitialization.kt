@@ -265,6 +265,9 @@ internal fun PlayerRuntimeController.initializePlayer(url: String, headers: Map<
                 playWhenReady = true
                 prepare()
 
+                streamInfoProbe.reset()
+                addAnalyticsListener(streamInfoProbe)
+
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         val playerDuration = duration

@@ -21,6 +21,9 @@ import java.net.URLDecoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+private const val MIN_MEDIA_FILE_BYTES = 20L * 1024 * 1024
+private val MEDIA_FILE_EXTENSIONS = setOf("mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "webm", "wmv")
+
 internal class PlayerMediaSourceFactory(
     private val cache: androidx.media3.datasource.cache.Cache? = null
 ) {
@@ -33,7 +36,57 @@ internal class PlayerMediaSourceFactory(
             .readTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                runCatching { recordMediaResponse(response) }
+                response
+            }
             .build()
+    }
+
+    /** What the server said about the file being played; filled in as it is opened. */
+    @Volatile var servedFileSize: Long? = null
+        private set
+    @Volatile var servedFilename: String? = null
+        private set
+
+    /** Bytes the player has read from the current file; replaced for each new file. */
+    @Volatile var loadedBytes = java.util.concurrent.atomic.AtomicLong()
+        private set
+
+    fun clearServedFileInfo() {
+        servedFileSize = null
+        servedFilename = null
+    }
+
+    private fun recordMediaResponse(response: okhttp3.Response) {
+        // A redirect on the way to the file often still has the real name in its address.
+        val fromUrl = response.request.url.pathSegments.lastOrNull { it.isNotBlank() }
+            ?.takeIf { it.substringAfterLast('.', "").lowercase(Locale.US) in MEDIA_FILE_EXTENSIONS }
+            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        if (response.isRedirect) {
+            if (servedFilename == null && fromUrl != null) servedFilename = fromUrl
+            return
+        }
+        if (!response.isSuccessful) return
+        // "bytes 0-1023/26840000000" carries the whole size even on a partial request.
+        val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+            ?: response.header("Content-Length")?.toLongOrNull()?.takeIf { response.code == 200 }
+        // Playlists, subtitles and artwork are small; only a real media file is this big.
+        if (total == null || total < MIN_MEDIA_FILE_BYTES) return
+        servedFileSize = total
+        val disposition = response.header("Content-Disposition").orEmpty()
+        val named = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+            .find(disposition)?.groupValues?.get(1)
+            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+            ?.trim()?.takeIf { it.isNotBlank() }
+        (named ?: fromUrl)?.let { servedFilename = it }
+        android.util.Log.d(
+            "StreamInfo",
+            "file response: host=${response.request.url.host} code=${response.code} size=$total " +
+                "nameHeader=${disposition.isNotBlank()} nameInAddress=${fromUrl != null} " +
+                "type=${response.header("Content-Type")} resolved=$servedFilename"
+        )
     }
 
     fun configureSubtitleParsing(
@@ -50,11 +103,15 @@ internal class PlayerMediaSourceFactory(
         subtitleConfigurations: List<MediaItem.SubtitleConfiguration> = emptyList(),
         mimeTypeOverride: String? = null
     ): MediaSource {
+        clearServedFileInfo()
+        val counter = java.util.concurrent.atomic.AtomicLong().also { loadedBytes = it }
         val sanitizedHeaders = sanitizeHeaders(headers)
-        val httpDataSourceFactory = OkHttpDataSource.Factory(playbackHttpClient).apply {
+        val plainHttpFactory = OkHttpDataSource.Factory(playbackHttpClient).apply {
             setDefaultRequestProperties(sanitizedHeaders)
             setUserAgent(DEFAULT_USER_AGENT)
         }
+        val httpDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
+            CountingDataSourceFactory(plainHttpFactory, counter)
 
         // Read progressive playback through the shared media cache so any bytes
         // pre-buffered on the details page (Tier 2 instant play) are served from
@@ -62,8 +119,9 @@ internal class PlayerMediaSourceFactory(
         val progressiveDataSourceFactory: androidx.media3.datasource.DataSource.Factory = cache?.let { c ->
             androidx.media3.datasource.cache.CacheDataSource.Factory()
                 .setCache(c)
-                .setUpstreamDataSourceFactory(httpDataSourceFactory)
+                .setUpstreamDataSourceFactory(plainHttpFactory)
                 .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .let { CountingDataSourceFactory(it, counter) }
         } ?: httpDataSourceFactory
 
         val resolvedMimeType = mimeTypeOverride ?: inferMimeType(url = url, filename = null)

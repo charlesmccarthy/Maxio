@@ -44,6 +44,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         duration = playerDuration.coerceAtLeast(0L)
                     )
                 }
+                sampleLiveBitrate()
                 updateActiveSkipInterval(pos)
                 evaluateNextEpisodeCardVisibility(
                     positionMs = pos,
@@ -873,8 +874,21 @@ fun PlayerRuntimeController.onEvent(event: PlayerEvent) {
                     showControls = false
                 )
             }
+            // Keep the moving figures (bitrate, buffer, dropped frames) fresh while it is open.
+            streamInfoRefreshJob?.cancel()
+            streamInfoRefreshJob = scope.launch {
+                while (isActive && _uiState.value.showStreamInfoOverlay) {
+                    delay(1000)
+                    sampleLiveBitrate()
+                    val fresh = buildStreamInfoData()
+                    _uiState.update {
+                        if (it.showStreamInfoOverlay) it.copy(streamInfoData = fresh) else it
+                    }
+                }
+            }
         }
         PlayerEvent.OnDismissStreamInfo -> {
+            streamInfoRefreshJob?.cancel()
             _uiState.update { it.copy(showStreamInfoOverlay = false) }
         }
         is PlayerEvent.OnShowXRay -> handleShowXRay(event.frameJpegBase64)
@@ -942,39 +956,4 @@ internal fun PlayerRuntimeController.handleShowXRay(frameJpegBase64: String?) {
             )
         }
     }
-}
-
-internal fun PlayerRuntimeController.buildStreamInfoData(): StreamInfoData {
-    val state = _uiState.value
-    val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }
-    val selectedSubtitle = state.subtitleTracks.firstOrNull { it.isSelected }
-    val addonSub = state.selectedAddonSubtitle
-
-    return StreamInfoData(
-        addonName = currentAddonName,
-        addonLogo = currentAddonLogo,
-        streamName = state.currentStreamName,
-        streamDescription = currentStreamDescription,
-        filename = currentFilename,
-        fileSize = currentVideoSize,
-        videoCodec = currentVideoCodec,
-        videoWidth = currentVideoWidth,
-        videoHeight = currentVideoHeight,
-        videoFrameRate = state.detectedFrameRate.takeIf { it > 0f },
-        videoBitrate = currentVideoBitrate,
-        audioCodec = selectedAudio?.codec,
-        audioChannels = selectedAudio?.channelCount?.let {
-            CustomDefaultTrackNameProvider.getChannelLayoutName(it)
-        },
-        audioSampleRate = selectedAudio?.sampleRate,
-        audioLanguage = selectedAudio?.language,
-        subtitleName = selectedSubtitle?.name ?: addonSub?.lang,
-        subtitleCodec = selectedSubtitle?.codec,
-        subtitleLanguage = selectedSubtitle?.language ?: addonSub?.lang,
-        subtitleSource = when {
-            addonSub != null -> "Addon"
-            selectedSubtitle != null -> "Embedded"
-            else -> null
-        }
-    )
 }

@@ -902,7 +902,7 @@ class MetaDetailsViewModel @Inject constructor(
             videoSize = stream.behaviorHints?.videoSize,
             addonName = stream.addonName,
             addonLogo = stream.addonLogo,
-            streamDescription = stream.description
+            streamDescription = stream.getDisplayDescription()
         )
     }
 

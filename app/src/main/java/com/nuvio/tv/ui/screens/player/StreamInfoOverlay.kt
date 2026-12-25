@@ -2,6 +2,9 @@ package com.nuvio.tv.ui.screens.player
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,145 +45,181 @@ fun StreamInfoOverlay(
         contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 36.dp, bottom = 36.dp)
     ) {
         if (data != null) {
-            Column(
-                modifier = Modifier.align(Alignment.BottomStart),
-                verticalArrangement = Arrangement.Bottom
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(48.dp),
+                verticalAlignment = Alignment.Bottom
             ) {
-                StreamInfoContent(data = data)
+                Column(modifier = Modifier.weight(1f)) {
+                    SourceSection(data)
+                    FileSection(data)
+                    VideoSection(data)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    AudioSection(data)
+                    SubtitleSection(data)
+                    PlaybackSection(data)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StreamInfoContent(data: StreamInfoData) {
-    // SOURCE section
-    val hasSourceInfo = data.addonName != null || data.streamName != null
-    if (hasSourceInfo) {
-        SectionLabel("SOURCE")
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (!data.addonLogo.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(data.addonLogo)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = data.addonName,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Fit
+private fun SourceSection(data: StreamInfoData) {
+    if (data.addonName == null && data.streamName == null) return
+    SectionLabel("SOURCE")
+    Spacer(modifier = Modifier.height(4.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!data.addonLogo.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(data.addonLogo)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = data.addonName,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+                contentScale = ContentScale.Fit
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Column {
+            if (data.addonName != null) {
+                Text(
+                    text = data.addonName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.width(12.dp))
             }
-            Column {
-                if (data.addonName != null) {
-                    Text(
-                        text = data.addonName,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (data.streamName != null && data.streamName != data.addonName) {
-                    Text(
-                        text = data.streamName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = NuvioColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            if (data.streamName != null && data.streamName != data.addonName) {
+                Text(
+                    text = data.streamName.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("  "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NuvioColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
-        if (!data.streamDescription.isNullOrBlank()) {
-            Text(
-                text = data.streamDescription,
-                style = MaterialTheme.typography.bodyMedium,
-                color = NuvioColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
     }
+    if (!data.streamDescription.isNullOrBlank()) {
+        Text(
+            text = data.streamDescription,
+            style = MaterialTheme.typography.bodySmall,
+            color = NuvioColors.TextSecondary,
+            maxLines = 6,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+    Spacer(modifier = Modifier.height(14.dp))
+}
 
-    // FILE section
-    val hasFileInfo = data.filename != null || data.fileSize != null
-    if (hasFileInfo) {
-        SectionLabel("FILE")
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            InfoItem(label = "Filename", value = data.filename)
-            InfoItem(label = "Size", value = data.fileSize?.let { formatFileSize(it) })
-        }
-        Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun FileSection(data: StreamInfoData) {
+    if (data.filename == null && data.fileSize == null && data.container == null && data.durationMs == null) return
+    SectionLabel("FILE")
+    Spacer(modifier = Modifier.height(4.dp))
+    if (data.filename != null) {
+        Text(
+            text = data.filename,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
     }
+    InfoRow {
+        InfoItem(label = "Container", value = data.container)
+        InfoItem(label = "Size", value = data.fileSize?.let { formatFileSize(it) })
+        InfoItem(label = "Running time", value = data.durationMs?.let { formatRunningTime(it) })
+        InfoItem(label = "Overall bitrate", value = data.overallBitrate?.let { formatBitrate(it) })
+        InfoItem(label = "Current bitrate", value = data.currentBitrate?.let { formatBitrate(it) })
+    }
+    Spacer(modifier = Modifier.height(14.dp))
+}
 
-    // VIDEO section
-    val hasVideoInfo = data.videoCodec != null || data.videoWidth != null || data.videoFrameRate != null || data.videoBitrate != null
-    if (hasVideoInfo) {
-        SectionLabel("VIDEO")
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            InfoItem(label = "Codec", value = data.videoCodec)
-            InfoItem(
-                label = "Resolution",
-                value = if (data.videoWidth != null && data.videoHeight != null) {
-                    formatResolution(data.videoWidth, data.videoHeight)
-                } else null
-            )
-            InfoItem(
-                label = "Frame Rate",
-                value = data.videoFrameRate?.let { "%.3f fps".format(it) }
-            )
-            InfoItem(
-                label = "Bitrate",
-                value = data.videoBitrate?.let { formatBitrate(it) }
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun VideoSection(data: StreamInfoData) {
+    if (data.videoCodec == null && data.videoWidth == null && data.videoFrameRate == null && data.videoDecoder == null) return
+    SectionLabel("VIDEO")
+    Spacer(modifier = Modifier.height(4.dp))
+    InfoRow {
+        InfoItem(label = "Codec", value = data.videoCodec)
+        InfoItem(
+            label = "Resolution",
+            value = if (data.videoWidth != null && data.videoHeight != null) {
+                formatResolution(data.videoWidth, data.videoHeight)
+            } else null
+        )
+        InfoItem(label = "Frame rate", value = data.videoFrameRate?.let { "%.3f fps".format(it) })
+        InfoItem(label = "Bitrate", value = data.videoBitrate?.let { formatBitrate(it) })
+        InfoItem(label = "Dynamic range", value = data.videoDynamicRange)
+        InfoItem(label = "Bit depth", value = data.videoBitDepth?.let { "$it-bit" })
+        InfoItem(label = "Dropped frames", value = data.droppedFrames?.toString())
+        InfoItem(label = "Decoder", value = data.videoDecoder)
     }
+}
 
-    // AUDIO section
-    val hasAudioInfo = data.audioCodec != null || data.audioChannels != null || data.audioLanguage != null || data.audioSampleRate != null
-    if (hasAudioInfo) {
-        SectionLabel("AUDIO")
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            InfoItem(label = "Codec", value = data.audioCodec)
-            InfoItem(label = "Channels", value = data.audioChannels)
-            InfoItem(
-                label = "Sample Rate",
-                value = data.audioSampleRate?.let { "${it / 1000} kHz" }
-            )
-            InfoItem(
-                label = "Language",
-                value = data.audioLanguage?.let { languageCodeToName(it) }
-            )
-        }
-        Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun AudioSection(data: StreamInfoData) {
+    if (data.audioCodec == null && data.audioChannels == null && data.audioLanguage == null && data.audioOutput == null) return
+    SectionLabel("AUDIO")
+    Spacer(modifier = Modifier.height(4.dp))
+    InfoRow {
+        InfoItem(label = "Codec", value = data.audioCodec)
+        InfoItem(label = "Channels", value = data.audioChannels)
+        InfoItem(label = "Sample rate", value = data.audioSampleRate?.let { "${it / 1000} kHz" })
+        InfoItem(label = "Language", value = data.audioLanguage?.let { languageCodeToName(it) })
+        InfoItem(label = "Bitrate", value = data.audioBitrate?.let { formatBitrate(it) })
+        InfoItem(label = "Track", value = data.audioTrackPosition)
+        InfoItem(label = "Output", value = data.audioOutput)
+        InfoItem(label = "Decoder", value = data.audioDecoder)
     }
+    Spacer(modifier = Modifier.height(14.dp))
+}
 
-    // SUBTITLE section
-    val hasSubtitleInfo = data.subtitleName != null || data.subtitleCodec != null || data.subtitleLanguage != null
-    if (hasSubtitleInfo) {
-        SectionLabel("SUBTITLE")
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-            InfoItem(label = "Name", value = data.subtitleName)
-            InfoItem(label = "Codec", value = data.subtitleCodec)
-            InfoItem(
-                label = "Language",
-                value = data.subtitleLanguage?.let { languageCodeToName(it) }
-            )
-            InfoItem(label = "Source", value = data.subtitleSource)
-        }
+@Composable
+private fun SubtitleSection(data: StreamInfoData) {
+    if (data.subtitleName == null && data.subtitleCodec == null && data.subtitleLanguage == null) return
+    SectionLabel("SUBTITLE")
+    Spacer(modifier = Modifier.height(4.dp))
+    InfoRow {
+        InfoItem(label = "Name", value = data.subtitleName)
+        InfoItem(label = "Codec", value = data.subtitleCodec)
+        InfoItem(label = "Language", value = data.subtitleLanguage?.let { languageCodeToName(it) })
+        InfoItem(label = "Source", value = data.subtitleSource)
     }
+    Spacer(modifier = Modifier.height(14.dp))
+}
+
+@Composable
+private fun PlaybackSection(data: StreamInfoData) {
+    if (data.displayMode == null && data.bufferedSeconds == null) return
+    SectionLabel("PLAYBACK")
+    Spacer(modifier = Modifier.height(4.dp))
+    InfoRow {
+        InfoItem(label = "TV output", value = data.displayMode)
+        InfoItem(label = "Buffered ahead", value = data.bufferedSeconds?.let { "$it s" })
+    }
+}
+
+/** A row of labelled values that wraps onto further lines when it runs out of width. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InfoRow(content: @Composable () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(28.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) { content() }
 }
 
 @Composable
@@ -204,7 +243,7 @@ private fun InfoItem(label: String, value: String?) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -219,6 +258,13 @@ private fun formatFileSize(bytes: Long): String {
         bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
         else -> "$bytes B"
     }
+}
+
+private fun formatRunningTime(ms: Long): String {
+    val totalMinutes = ms / 60_000
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
 }
 
 private fun formatBitrate(bps: Int): String {

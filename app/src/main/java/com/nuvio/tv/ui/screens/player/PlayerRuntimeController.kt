@@ -132,6 +132,7 @@ class PlayerRuntimeController(
     internal var currentVideoWidth: Int? = null
     internal var currentVideoHeight: Int? = null
     internal var currentVideoBitrate: Int? = null
+    internal val streamInfoProbe = StreamInfoProbe()
     internal var currentStreamUrl: String = initialStreamUrl
     internal var currentStreamMimeType: String? =
         PlayerMediaSourceFactory.inferMimeType(
@@ -177,6 +178,7 @@ class PlayerRuntimeController(
         get() = _exoPlayer
 
     internal var progressJob: Job? = null
+    internal var streamInfoRefreshJob: Job? = null
     internal var hideControlsJob: Job? = null
     internal var controlsAutoHidePaused: Boolean = false
     internal var hideSeekOverlayJob: Job? = null
