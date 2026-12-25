@@ -34,6 +34,8 @@ private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 private const val PREFERRED_SEPARATE_CLIENT = "visionos"
+// Larger than any bitrate-based audio score, so the original track always outranks a dub.
+private const val ORIGINAL_AUDIO_BONUS = 1e15
 
 private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 private const val WATCH_CONFIG_TTL_MS = 30L * 60L * 1000L
@@ -64,7 +66,8 @@ private data class StreamCandidate(
     val itag: String,
     val height: Int,
     val fps: Int,
-    val ext: String
+    val ext: String,
+    val audioTrackName: String? = null
 )
 
 private data class ManifestBestVariant(
@@ -393,12 +396,13 @@ class InAppYouTubeExtractor @Inject constructor() {
                             client = client.key,
                             priority = client.priority,
                             url = url,
-                            score = audioScore(bitrate, asr),
+                            score = audioScore(bitrate, asr) + audioTrackBonus(format, url),
                             hasN = hasNParam(url),
                             itag = format.stringValue("itag").orEmpty(),
                             height = 0,
                             fps = 0,
-                            ext = if (mimeType.contains("webm")) "webm" else "m4a"
+                            ext = if (mimeType.contains("webm")) "webm" else "m4a",
+                            audioTrackName = format.mapValue("audioTrack")?.stringValue("displayName")
                         )
                     }
                 }
@@ -488,6 +492,10 @@ class InAppYouTubeExtractor @Inject constructor() {
         val audioCandidate = chosenClient?.let { pickBestForClient(adaptiveAudio, it) } ?: bestAudio
         val audioUrl = audioCandidate?.url?.let { resolveReachableUrl(it) }
             ?.takeIf { !it.contains("googlevideo.com") || isUrlReachable(it) }
+        val audioTrackNames = adaptiveAudio.mapNotNull { it.audioTrackName }.distinct()
+        if (audioTrackNames.size > 1) {
+            Log.d(TAG, "Audio track: ${audioCandidate?.audioTrackName} (of ${audioTrackNames.size} languages)")
+        }
 
         if (BuildConfig.DEBUG) {
             Log.d(
@@ -719,6 +727,26 @@ class InAppYouTubeExtractor @Inject constructor() {
 
     private fun videoScore(height: Int, fps: Int, bitrate: Double): Double {
         return height * 1_000_000_000.0 + fps * 1_000_000.0 + bitrate
+    }
+
+    /**
+     * Many trailers now carry machine-dubbed audio in several languages next to the original.
+     * The original track must win over any dub, whatever the bitrates; a video with a
+     * single audio track has no track information and counts as original.
+     */
+    private fun audioTrackBonus(format: Map<*, *>, url: String): Double {
+        val track = format.mapValue("audioTrack") ?: return ORIGINAL_AUDIO_BONUS
+        val name = track.stringValue("displayName").orEmpty().lowercase()
+        val tags = (format.stringValue("xtags").orEmpty() + " " + url).lowercase()
+        val isDub = track.stringValue("isAutoDubbed") == "true" || "dubbed" in tags || "dubbed" in name
+        val isOriginal = "original" in name || "acont=original" in tags || "acont%3doriginal" in tags
+        val isDefault = track["audioIsDefault"] == true || track.stringValue("audioIsDefault") == "true"
+        return when {
+            isOriginal -> ORIGINAL_AUDIO_BONUS
+            isDefault && !isDub -> ORIGINAL_AUDIO_BONUS / 2
+            isDub -> 0.0
+            else -> ORIGINAL_AUDIO_BONUS / 4
+        }
     }
 
     private fun audioScore(bitrate: Double, audioSampleRate: Double): Double {

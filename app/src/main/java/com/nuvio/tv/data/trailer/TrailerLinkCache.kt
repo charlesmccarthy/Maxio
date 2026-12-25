@@ -17,7 +17,8 @@ class TrailerLinkCache @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private companion object {
-        const val PREFS = "trailer_link_cache"
+        // Renamed once to drop links saved with a dubbed audio track.
+        const val PREFS = "trailer_link_cache_v2"
         const val EXPIRY_MARGIN_MS = 10 * 60_000L
         const val DEFAULT_TTL_MS = 2 * 60 * 60_000L
         const val MAX_ENTRIES = 400
