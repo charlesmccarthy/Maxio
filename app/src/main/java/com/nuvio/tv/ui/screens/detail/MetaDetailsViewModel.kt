@@ -416,6 +416,11 @@ class MetaDetailsViewModel @Inject constructor(
         val meta = _uiState.value.meta ?: return
         viewModelScope.launch {
             runCatching { likedMediaDataStore.toggle(meta.toMetaPreview()) }
+                .onSuccess { added ->
+                    showMessage(
+                        context.getString(if (added) R.string.media_liked_notice else R.string.media_unliked_notice, meta.name)
+                    )
+                }
                 .onFailure { error ->
                     Log.w(TAG, "Failed to toggle liked state for ${meta.id}", error)
                     _uiState.update {

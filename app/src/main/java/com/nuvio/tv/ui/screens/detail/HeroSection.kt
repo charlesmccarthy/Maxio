@@ -272,7 +272,8 @@ fun HeroContentSection(
                             },
                             onClick = onToggleLiked,
                             selected = isLiked,
-                            selectedContainerColor = Color.White,
+                            // Green, not white: a focused button is white already, so a white
+                            // "liked" state looked as if pressing it did nothing.
                             selectedContentColor = Color.Black,
                             onFocused = onHeroActionFocused
                         )
@@ -598,9 +599,9 @@ private fun ActionIconButton(
             .focusProperties { up = FocusRequester.Cancel },
         colors = IconButtonDefaults.colors(
             containerColor = if (selected) selectedContainerColor else NuvioColors.BackgroundCard,
-            focusedContainerColor = NuvioColors.Secondary,
+            focusedContainerColor = if (selected) selectedContainerColor else NuvioColors.Secondary,
             contentColor = if (selected) selectedContentColor else NuvioColors.TextPrimary,
-            focusedContentColor = NuvioColors.OnSecondary
+            focusedContentColor = if (selected) selectedContentColor else NuvioColors.OnSecondary
         ),
         border = IconButtonDefaults.border(
             focusedBorder = Border(

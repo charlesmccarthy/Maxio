@@ -1219,4 +1219,6 @@
     <string name="media_like">Like</string>
     <string name="media_unlike">Unlike</string>
     <string name="media_liked">Liked</string>
+    <string name="media_liked_notice">Liked %1$s</string>
+    <string name="media_unliked_notice">Removed your like from %1$s</string>
 </resources>
