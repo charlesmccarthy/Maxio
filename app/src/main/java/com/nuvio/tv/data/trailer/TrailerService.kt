@@ -196,6 +196,7 @@ class TrailerService @Inject constructor(
                     youtubeKey?.let { youtubeSourceCache[it] }?.let { cached -> return@withContext cached }
                 }
                 Log.d(TAG, "Attempting in-app YouTube extraction for ${summarizeUrl(youtubeUrl)}")
+                YouTubeRateLimitGate.lastRefusal = null
                 (if (preferYouTubePlayer()) null else inAppYouTubeExtractor.extractPlaybackSource(youtubeUrl))?.also { source ->
                     if (!youtubeKey.isNullOrBlank()) youtubeSourceCache[youtubeKey] = source
                 }
@@ -218,6 +219,14 @@ class TrailerService @Inject constructor(
             // refusing). Its own embedded player still plays the video, so fall back to that.
             if (!youtubeKey.isNullOrBlank()) {
                 Log.d(TAG, "Using YouTube's embedded player for key=${obfuscateYoutubeKey(youtubeKey)}")
+                TrailerDiagnostics.report(
+                    youtubeKey,
+                    "no direct link: " + if (preferYouTubePlayer()) {
+                        "\"Prefer YouTube player\" is on"
+                    } else {
+                        YouTubeRateLimitGate.lastRefusal ?: "YouTube returned nothing playable"
+                    }
+                )
                 return@withContext TrailerPlaybackSource(videoUrl = YOUTUBE_EMBED_PREFIX + youtubeKey)
             }
 

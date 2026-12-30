@@ -24,6 +24,12 @@ object YouTubeRateLimitGate {
 
     fun isPaused(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < pausedUntilMs
 
+    fun pauseSecondsLeft(nowMs: Long = System.currentTimeMillis()): Long =
+        ((pausedUntilMs - nowMs) / 1000).coerceAtLeast(0)
+
+    /** Why the most recent lookup got no direct link; shown by the trailer diagnostics. */
+    @Volatile var lastRefusal: String? = null
+
     @Synchronized
     fun onRateLimited(nowMs: Long = System.currentTimeMillis()) {
         // Several requests in flight can all report the same refusal; count it once.

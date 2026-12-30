@@ -166,6 +166,8 @@ class InAppYouTubeExtractor @Inject constructor() {
 
         if (YouTubeRateLimitGate.isPaused()) {
             Log.w(TAG, "Skipping extraction for ${summarizeUrl(youtubeUrl)}: paused after a YouTube refusal")
+            YouTubeRateLimitGate.lastRefusal =
+                "direct lookups paused ${YouTubeRateLimitGate.pauseSecondsLeft()}s more after YouTube refused"
             return@withContext null
         }
 
@@ -248,11 +250,13 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
     } catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) {
         Log.w(TAG, "Kotlin extractor timed out for $youtubeUrl")
+        YouTubeRateLimitGate.lastRefusal = "direct lookup timed out"
         null
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         Log.w(TAG, "Kotlin extractor failed for $youtubeUrl: ${error.message}")
+        YouTubeRateLimitGate.lastRefusal = "direct lookup error: ${error.message?.take(80)}"
         null
     }
 
@@ -324,6 +328,7 @@ class InAppYouTubeExtractor @Inject constructor() {
                 )
                 if (client.key == CLIENTS.first().key && refusal.contains("not a bot", ignoreCase = true)) {
                     Log.w(TAG, "Client ${client.key} was asked to confirm it is not a bot")
+                    YouTubeRateLimitGate.lastRefusal = "YouTube asked ${client.key} to confirm it is not a bot"
                     lastBotCheckAtMs = System.nanoTime()
                     freshIdentityUntilMs = System.currentTimeMillis() + FRESH_IDENTITY_PERIOD_MS
                 }
@@ -409,6 +414,9 @@ class InAppYouTubeExtractor @Inject constructor() {
             } catch (error: Exception) {
                 if (BuildConfig.DEBUG) {
                     Log.w(TAG, "Client ${client.key} failed: ${error.message}")
+                    if (YouTubeRateLimitGate.lastRefusal == null) {
+                        YouTubeRateLimitGate.lastRefusal = "${client.key} failed: ${error.message?.take(80)}"
+                    }
                 }
             }
                 }
@@ -485,6 +493,7 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
         val videoUrl = chosenVideoUrl ?: run {
             Log.w(TAG, "All stream URL candidates failed playback verification; treating extraction as failed")
+            YouTubeRateLimitGate.lastRefusal = "YouTube gave links but none could be opened"
             return null
         }
 
