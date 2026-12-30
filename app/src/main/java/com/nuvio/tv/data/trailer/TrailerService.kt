@@ -138,6 +138,9 @@ class TrailerService @Inject constructor(
 
         val candidates = rankTmdbVideoCandidates(tmdbResults)
         Log.d(TAG, "TMDB candidate count: ${candidates.size}")
+        if (candidates.isEmpty()) {
+            TrailerDiagnostics.report(null, "no trailer listed on TMDB for \"${title.orEmpty()}\" (id $numericTmdbId)")
+        }
 
         for (candidate in candidates.take(MAX_TMDB_CANDIDATES)) {
             val key = candidate.key?.trim().orEmpty()

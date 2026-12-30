@@ -242,6 +242,7 @@ fun PlaybackSettingsContent(
                 },
                 onSetTrailerEnabled = { enabled -> coroutineScope.launch { viewModel.setTrailerEnabled(enabled) } },
                 onSetPreferYouTubePlayer = { prefer -> coroutineScope.launch { viewModel.setPreferYouTubePlayer(prefer) } },
+                onSetShowTrailerDiagnostics = { show -> coroutineScope.launch { viewModel.setShowTrailerDiagnostics(show) } },
                 onSetTrailerDelaySeconds = { seconds -> coroutineScope.launch { viewModel.setTrailerDelaySeconds(seconds) } },
                 onSetSkipSilence = { enabled -> coroutineScope.launch { viewModel.setSkipSilence(enabled) } },
                 onSetTunnelingEnabled = { enabled -> coroutineScope.launch { viewModel.setTunnelingEnabled(enabled) } },

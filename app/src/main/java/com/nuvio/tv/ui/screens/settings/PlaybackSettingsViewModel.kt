@@ -65,6 +65,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         trailerSettingsDataStore.setPreferYouTubePlayer(prefer)
     }
 
+    suspend fun setShowTrailerDiagnostics(show: Boolean) {
+        trailerSettingsDataStore.setShowDiagnostics(show)
+    }
+
     suspend fun setTrailerDelaySeconds(seconds: Int) {
         trailerSettingsDataStore.setDelaySeconds(seconds)
     }

@@ -1752,8 +1752,13 @@ private fun BackdropLayer(
     backgroundTrailerSeekMs: Long = 0L,
 ) {
     val hasBackgroundTrailer = !backgroundTrailerUrl.isNullOrBlank()
+    // The artwork stays until the trailer has a picture, so a trailer that is slow to start
+    // or never starts does not leave a black screen.
+    var trailerHasPicture by remember(trailerUrl, backgroundTrailerUrl, isTrailerPlaying) {
+        mutableStateOf(false)
+    }
     val backdropAlphaState = animateFloatAsState(
-        targetValue = if (isTrailerPlaying || hasBackgroundTrailer) 0f else if (isScrolledPastHero) 0.15f else 1f,
+        targetValue = if ((isTrailerPlaying || hasBackgroundTrailer) && trailerHasPicture) 0f else if (isScrolledPastHero) 0.15f else 1f,
         animationSpec = tween(durationMillis = if (isScrolledPastHero) 300 else 800),
         label = "backdropFade"
     )
@@ -1800,6 +1805,7 @@ private fun BackdropLayer(
                 trailerAudioUrl = backgroundTrailerAudioUrl,
                 isPlaying = true,
                 onEnded = onBackgroundTrailerEnded,
+                onFirstFrameRendered = { trailerHasPicture = true },
                 muted = false,
                 focusable = false,
                 initialSeekMs = backgroundTrailerSeekMs,
@@ -1816,6 +1822,7 @@ private fun BackdropLayer(
             onRemoteKey = onTrailerControlKey,
             onProgressChanged = onTrailerProgressChanged,
             onEnded = onTrailerEnded,
+            onFirstFrameRendered = { trailerHasPicture = true },
             initialSeekMs = trailerInitialSeekMs,
             modifier = Modifier.fillMaxSize()
         )

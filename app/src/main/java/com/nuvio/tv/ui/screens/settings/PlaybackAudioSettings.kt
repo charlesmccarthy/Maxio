@@ -65,6 +65,7 @@ internal fun LazyListScope.trailerAndAudioSettingsItems(
     onShowDecoderPriorityDialog: () -> Unit,
     onSetTrailerEnabled: (Boolean) -> Unit,
     onSetPreferYouTubePlayer: (Boolean) -> Unit = {},
+    onSetShowTrailerDiagnostics: (Boolean) -> Unit = {},
     onSetTrailerDelaySeconds: (Int) -> Unit,
     onSetSkipSilence: (Boolean) -> Unit,
     onSetTunnelingEnabled: (Boolean) -> Unit,
@@ -117,6 +118,18 @@ internal fun LazyListScope.trailerAndAudioSettingsItems(
             subtitle = stringResource(R.string.audio_prefer_youtube_player_sub),
             isChecked = trailerSettings.preferYouTubePlayer,
             onCheckedChange = onSetPreferYouTubePlayer,
+            onFocused = onItemFocused,
+            enabled = enabled
+        )
+    }
+
+    item(key = "audio_trailer_diagnostics") {
+        ToggleSettingsItem(
+            icon = Icons.Default.PlayCircle,
+            title = stringResource(R.string.audio_trailer_diagnostics),
+            subtitle = stringResource(R.string.audio_trailer_diagnostics_sub),
+            isChecked = trailerSettings.showDiagnostics,
+            onCheckedChange = onSetShowTrailerDiagnostics,
             onFocused = onItemFocused,
             enabled = enabled
         )

@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import kotlinx.coroutines.delay
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -41,6 +42,7 @@ private const val YT_STATE_PLAYING = 1
 // Shown as soon as the video plays. YouTube's title strip is visible for the first few
 // seconds; hiding it would mean holding the picture back for about 2.5 s.
 private const val REVEAL_DELAY_MS = 0L
+private const val START_TIMEOUT_MS = 15_000L
 
 /**
  * The one embedded YouTube player the app keeps. Opening and closing web views makes
@@ -52,6 +54,8 @@ private object YouTubeEmbedHost {
     interface Listener {
         fun onPlaying()
         fun onEnded()
+        /** YouTube refused to play this video in an embedded player. */
+        fun onFailed()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -149,6 +153,18 @@ private object YouTubeEmbedHost {
         fun onError(code: Int) {
             // 101/150: the uploader does not allow playback outside YouTube.
             Log.w(TAG, "Embedded player error $code for a trailer")
+            com.nuvio.tv.data.trailer.TrailerDiagnostics.report(
+                currentVideoId,
+                "YouTube player ERROR $code" + when (code) {
+                    2 -> " (bad video id)"
+                    5 -> " (cannot play in this player)"
+                    100 -> " (video removed or private)"
+                    101, 150 -> " (owner does not allow embedding)"
+                    153 -> " (player not identified to YouTube)"
+                    else -> ""
+                }
+            )
+            mainHandler.post { listener?.onFailed() }
         }
     }
 }
@@ -191,6 +207,8 @@ fun YouTubeEmbedTrailer(
             mainHandler.removeCallbacksAndMessages(null)
             // Hide whatever was showing until the new trailer is actually playing.
             revealed = false
+            var started = false
+            com.nuvio.tv.data.trailer.TrailerDiagnostics.report(videoId, "YouTube player loading")
             YouTubeEmbedHost.play(
                 container = target,
                 newOwner = owner,
@@ -199,6 +217,8 @@ fun YouTubeEmbedTrailer(
                 muted = muted,
                 newListener = object : YouTubeEmbedHost.Listener {
                     override fun onPlaying() {
+                        if (!started) com.nuvio.tv.data.trailer.TrailerDiagnostics.report(videoId, "YouTube player playing")
+                        started = true
                         if (!revealed) {
                             mainHandler.postDelayed({
                                 revealed = true
@@ -208,8 +228,20 @@ fun YouTubeEmbedTrailer(
                     }
 
                     override fun onEnded() = currentOnEnded()
+
+                    // Hand the screen back to the artwork rather than leave it black.
+                    override fun onFailed() = currentOnEnded()
                 }
             )
+            // A player that never starts must not leave the page waiting on a black screen.
+            delay(START_TIMEOUT_MS)
+            if (!started) {
+                Log.w(TAG, "Embedded player did not start in time; giving up on this trailer")
+                com.nuvio.tv.data.trailer.TrailerDiagnostics.report(
+                    videoId, "YouTube player FAILED: did not start in ${START_TIMEOUT_MS / 1000}s. Trailer dropped"
+                )
+                currentOnEnded()
+            }
         }
 
         DisposableEffect(Unit) {

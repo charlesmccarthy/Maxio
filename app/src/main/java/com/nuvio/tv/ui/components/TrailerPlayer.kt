@@ -39,6 +39,8 @@ import com.nuvio.tv.R
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
+private const val DIRECT_START_TIMEOUT_MS = 15_000L
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun TrailerPlayer(
@@ -63,7 +65,11 @@ fun TrailerPlayer(
     exit: ExitTransition = fadeOut(animationSpec = tween(500))
 ) {
     // YouTube refused a direct link for this trailer: play it in YouTube's own player.
-    val embedVideoId = youtubeEmbedVideoId(trailerUrl)
+    // A direct link that will not play on this device is switched to the same player.
+    var failedOverVideoId by remember(trailerUrl) {
+        mutableStateOf(com.nuvio.tv.data.trailer.TrailerFailover.failedVideoIdFor(trailerUrl))
+    }
+    val embedVideoId = youtubeEmbedVideoId(trailerUrl) ?: failedOverVideoId
     if (embedVideoId != null) {
         YouTubeEmbedTrailer(
             videoId = embedVideoId,
@@ -135,12 +141,34 @@ fun TrailerPlayer(
     }
     val releaseCalled = remember(trailerPlayer) { AtomicBoolean(false) }
 
+    fun giveUpOnDirectLink(reason: String) {
+        val url = currentTrailerUrl ?: return
+        val videoId = com.nuvio.tv.data.trailer.TrailerFailover.reportFailed(url)
+        android.util.Log.w("TrailerPlayer", "Direct trailer link failed ($reason); embedded player=${videoId != null}")
+        com.nuvio.tv.data.trailer.TrailerDiagnostics.report(
+            videoId,
+            "direct link FAILED: $reason. " + if (videoId != null) "Switching to YouTube player" else "No fallback, trailer dropped"
+        )
+        if (videoId != null) failedOverVideoId = videoId else currentOnEnded()
+    }
+
+    // A link that produces no picture must not leave the page waiting on a black screen.
+    LaunchedEffect(isPlaying, trailerUrl) {
+        if (!isPlaying || trailerUrl == null) return@LaunchedEffect
+        delay(DIRECT_START_TIMEOUT_MS)
+        if (!hasRenderedFirstFrame) giveUpOnDirectLink("no picture after ${DIRECT_START_TIMEOUT_MS / 1000}s")
+    }
+
     LaunchedEffect(isPlaying, trailerUrl, trailerAudioUrl, muted) {
         val player = trailerPlayer ?: return@LaunchedEffect
         player.setAudioAttributes(trailerAudioAttributes, !muted)
         player.volume = if (muted) 0f else 1f
         if (isPlaying && trailerUrl != null) {
             hasRenderedFirstFrame = false
+            com.nuvio.tv.data.trailer.TrailerDiagnostics.report(
+                com.nuvio.tv.data.trailer.TrailerFailover.videoIdFor(trailerUrl),
+                "direct link loading (host ${android.net.Uri.parse(trailerUrl).host})"
+            )
             if (!trailerAudioUrl.isNullOrBlank()) {
                 val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
                 val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(trailerUrl))
@@ -199,7 +227,21 @@ fun TrailerPlayer(
                 }
             }
 
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
+                    ?.responseCode?.let { " HTTP $it" }.orEmpty()
+                val detail = error.cause?.let { " (${it.javaClass.simpleName}: ${it.message?.take(80)})" }.orEmpty()
+                giveUpOnDirectLink(error.errorCodeName + http + detail)
+            }
+
             override fun onRenderedFirstFrame() {
+                if (!hasRenderedFirstFrame) {
+                    val format = player.videoFormat
+                    com.nuvio.tv.data.trailer.TrailerDiagnostics.report(
+                        com.nuvio.tv.data.trailer.TrailerFailover.videoIdFor(currentTrailerUrl),
+                        "direct link playing, ${format?.width}x${format?.height} ${format?.codecs ?: format?.sampleMimeType}"
+                    )
+                }
                 hasRenderedFirstFrame = true
                 currentOnFirstFrameRendered()
             }

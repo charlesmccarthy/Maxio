@@ -197,6 +197,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var avatarRepository: AvatarRepository
 
+    @Inject
+    lateinit var trailerSettingsDataStore: com.nuvio.tv.data.local.TrailerSettingsDataStore
+
     private lateinit var jankStats: JankStats
 
     @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -222,6 +225,12 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         window?.setBackgroundDrawable(null)
+        lifecycleScope.launch {
+            trailerSettingsDataStore.settings.collect {
+                com.nuvio.tv.data.trailer.TrailerDiagnostics.enabled = it.showDiagnostics
+            }
+        }
+        window.decorView.post { com.nuvio.tv.data.trailer.TrailerDiagnostics.attach(this) }
         setContent {
             var hasSelectedProfileThisSession by remember { mutableStateOf(false) }
             var onboardingCompletedThisSession by remember { mutableStateOf(false) }

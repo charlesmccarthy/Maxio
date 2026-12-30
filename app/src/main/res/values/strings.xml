@@ -1182,6 +1182,8 @@
     <string name="nav_search">Search</string>
     <string name="nav_library">Library</string>
     <string name="nav_reels">Reels</string>
+    <string name="audio_trailer_diagnostics">Show trailer diagnostics</string>
+    <string name="audio_trailer_diagnostics_sub">Shows at the top right what each trailer is doing and why one failed.</string>
     <string name="audio_prefer_youtube_player">Prefer YouTube player</string>
     <string name="audio_prefer_youtube_player_sub">Always play trailers in YouTube\'s own player. Slower to start, but works when direct trailers are refused.</string>
     <string name="reels_loading">Finding trailers…</string>
