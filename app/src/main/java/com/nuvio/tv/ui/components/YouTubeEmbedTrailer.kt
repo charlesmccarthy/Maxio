@@ -43,6 +43,9 @@ private const val YT_STATE_PLAYING = 1
 // seconds; hiding it would mean holding the picture back for about 2.5 s.
 private const val REVEAL_DELAY_MS = 0L
 private const val START_TIMEOUT_MS = 15_000L
+// How long a released trailer stays paused, ready to be carried on by the next screen.
+private const val CONTINUE_WINDOW_MS = 4_000L
+private const val CONTINUE_REVEAL_MS = 250L
 
 /**
  * The one embedded YouTube player the app keeps. Opening and closing web views makes
@@ -65,6 +68,18 @@ private object YouTubeEmbedHost {
     private var listener: Listener? = null
     private var currentVideoId: String? = null
 
+    // The video the web player still holds. When a screen lets go of the player it is only
+    // paused at first, so the next screen can carry on with the same trailer from the same
+    // moment (a card's trailer continuing on the details page) instead of starting over.
+    private var loadedVideoId: String? = null
+    private val finishStop = Runnable {
+        loadedVideoId = null
+        webView?.let { view ->
+            view.evaluateJavascript("stopTrailer();", null)
+            view.onPause()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun play(
         container: FrameLayout,
@@ -75,6 +90,9 @@ private object YouTubeEmbedHost {
         newListener: Listener
     ) {
         val safeId = videoId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        mainHandler.removeCallbacks(finishStop)
+        val continuing = pageLoaded && loadedVideoId == safeId
+        loadedVideoId = safeId
         owner = newOwner
         listener = newListener
         currentVideoId = safeId
@@ -118,6 +136,11 @@ private object YouTubeEmbedHost {
                 "utf-8",
                 null
             )
+        } else if (continuing) {
+            com.nuvio.tv.data.trailer.TrailerDiagnostics.report(safeId, "YouTube player continuing where it left off")
+            view.evaluateJavascript("resumeTrailer(${if (muted) 1 else 0});", null)
+            // Already playing, so the player sends no new "playing" event of its own.
+            mainHandler.postDelayed({ if (listener === newListener) newListener.onPlaying() }, CONTINUE_REVEAL_MS)
         } else {
             view.evaluateJavascript("loadTrailer('$safeId', $startSeconds, ${if (muted) 1 else 0});", null)
         }
@@ -130,10 +153,11 @@ private object YouTubeEmbedHost {
         listener = null
         currentVideoId = null
         webView?.let { view ->
-            view.evaluateJavascript("stopTrailer();", null)
+            view.evaluateJavascript("pauseTrailer();", null)
             (view.parent as? ViewGroup)?.removeView(view)
-            view.onPause()
         }
+        mainHandler.removeCallbacks(finishStop)
+        mainHandler.postDelayed(finishStop, CONTINUE_WINDOW_MS)
     }
 
     private object Bridge {
@@ -285,6 +309,16 @@ private fun embedHtml(videoId: String, muted: Boolean, startSeconds: Int): Strin
           if (!ready) { pending = [id, start, mute]; return; }
           if (mute) { player.mute(); } else { player.unMute(); }
           player.loadVideoById({ videoId: id, startSeconds: start });
+        }
+        function pauseTrailer() {
+          pending = null;
+          try { player.pauseVideo(); } catch (err) {}
+        }
+        function resumeTrailer(mute) {
+          try {
+            if (mute) { player.mute(); } else { player.unMute(); }
+            player.playVideo();
+          } catch (err) {}
         }
         function stopTrailer() {
           pending = null;
