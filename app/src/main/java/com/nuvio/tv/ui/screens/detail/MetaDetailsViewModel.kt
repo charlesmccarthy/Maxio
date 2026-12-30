@@ -398,13 +398,26 @@ class MetaDetailsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * True when a saved like is this page's title. The page can be opened under one id (the
+     * one in the list it came from) while the title itself carries another, so any of the
+     * ids the two share counts as a match.
+     */
+    private fun isThisTitle(liked: MetaPreview, meta: Meta?): Boolean {
+        val ids = setOfNotNull(itemId.takeIf { it.isNotBlank() }, meta?.id, meta?.imdbId?.takeIf { it.isNotBlank() })
+        val types = setOfNotNull(itemType.lowercase().takeIf { it.isNotBlank() }, meta?.apiType?.lowercase())
+        val idMatches = liked.id in ids || (liked.imdbId?.takeIf { it.isNotBlank() } in ids)
+        return idMatches && (types.isEmpty() || liked.apiType.lowercase() in types)
+    }
+
     private fun observeLikedState() {
         viewModelScope.launch {
-            likedMediaDataStore.likedItems
-                .collectLatest { items ->
-                    val isLiked = items.any { liked ->
-                        liked.id == itemId && liked.apiType.equals(itemType, ignoreCase = true)
-                    }
+            combine(
+                likedMediaDataStore.likedItems,
+                _uiState.map { it.meta }.distinctUntilChanged { a, b -> a?.id == b?.id && a?.imdbId == b?.imdbId }
+            ) { items, meta -> items.any { isThisTitle(it, meta) } }
+                .distinctUntilChanged()
+                .collectLatest { isLiked ->
                     _uiState.update { state ->
                         if (state.isLiked == isLiked) state else state.copy(isLiked = isLiked)
                     }
@@ -415,7 +428,12 @@ class MetaDetailsViewModel @Inject constructor(
     private fun toggleLiked() {
         val meta = _uiState.value.meta ?: return
         viewModelScope.launch {
-            runCatching { likedMediaDataStore.toggle(meta.toMetaPreview()) }
+            runCatching {
+                // Remove the like under whichever id it was saved with, rather than adding a
+                // second one under this page's id.
+                val existing = likedMediaDataStore.likedItems.first().firstOrNull { isThisTitle(it, meta) }
+                likedMediaDataStore.toggle(existing ?: meta.toMetaPreview())
+            }
                 .onSuccess { added ->
                     showMessage(
                         context.getString(if (added) R.string.media_liked_notice else R.string.media_unliked_notice, meta.name)
