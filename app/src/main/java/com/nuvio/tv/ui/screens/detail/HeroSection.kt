@@ -260,6 +260,7 @@ fun HeroContentSection(
                             contentDescription = if (isInLibrary) stringResource(R.string.hero_remove_from_library) else stringResource(R.string.hero_add_to_library),
                             onClick = onToggleLibrary,
                             onLongPress = onLibraryLongPress,
+                            selected = isInLibrary,
                             onFocused = onHeroActionFocused
                         )
 

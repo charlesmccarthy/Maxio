@@ -28,6 +28,7 @@ import com.nuvio.tv.data.repository.MDBListRepository
 import com.nuvio.tv.data.repository.TraktCommentsService
 import com.nuvio.tv.data.repository.parseContentIds
 import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.ListMembershipChanges
@@ -378,7 +379,13 @@ class MetaDetailsViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            libraryRepository.isInLibrary(itemId = itemId, itemType = itemType)
+            // The page can be opened under one id while the title was saved under another,
+            // so also look through the saved titles for any id the two share.
+            combine(
+                libraryRepository.isInLibrary(itemId = itemId, itemType = itemType),
+                libraryRepository.libraryItems,
+                _uiState.map { it.meta }.distinctUntilChanged { a, b -> a?.id == b?.id && a?.imdbId == b?.imdbId }
+            ) { direct, items, meta -> direct || items.any { isThisLibraryEntry(it, meta) } }
                 .distinctUntilChanged()
                 .collectLatest { inLibrary ->
                     _uiState.update { state ->
@@ -408,6 +415,13 @@ class MetaDetailsViewModel @Inject constructor(
         val types = setOfNotNull(itemType.lowercase().takeIf { it.isNotBlank() }, meta?.apiType?.lowercase())
         val idMatches = liked.id in ids || (liked.imdbId?.takeIf { it.isNotBlank() } in ids)
         return idMatches && (types.isEmpty() || liked.apiType.lowercase() in types)
+    }
+
+    private fun isThisLibraryEntry(entry: LibraryEntry, meta: Meta?): Boolean {
+        val ids = setOfNotNull(itemId.takeIf { it.isNotBlank() }, meta?.id, meta?.imdbId?.takeIf { it.isNotBlank() })
+        val types = setOfNotNull(itemType.lowercase().takeIf { it.isNotBlank() }, meta?.apiType?.lowercase())
+        val idMatches = entry.id in ids || (entry.imdbId?.takeIf { it.isNotBlank() } in ids)
+        return idMatches && (types.isEmpty() || entry.type.lowercase() in types)
     }
 
     private fun observeLikedState() {
@@ -1742,7 +1756,17 @@ class MetaDetailsViewModel @Inject constructor(
     private fun toggleLibrary() {
         val meta = _uiState.value.meta ?: return
         viewModelScope.launch {
-            val input = meta.toLibraryEntryInput()
+            // Take the title out under whichever id it was saved with, rather than adding
+            // a second copy under this page's id.
+            val existing = if (_uiState.value.librarySourceMode == LibrarySourceMode.TRAKT) {
+                null
+            } else {
+                runCatching { libraryRepository.libraryItems.first() }.getOrNull()
+                    ?.firstOrNull { isThisLibraryEntry(it, meta) }
+            }
+            val input = meta.toLibraryEntryInput().let {
+                if (existing != null) it.copy(itemId = existing.id, itemType = existing.type) else it
+            }
             val wasInWatchlist = _uiState.value.isInWatchlist
             val wasInLibrary = _uiState.value.isInLibrary
             runCatching {
